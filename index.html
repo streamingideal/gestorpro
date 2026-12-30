@@ -414,6 +414,7 @@ tr:last-child td { border-bottom: 0; }
   var SUPER_KEY = "gestorpro_v9_super_lic";
   var DEFAULT_REMOTE_BASE = "https://raw.githubusercontent.com/TU-USUARIO/TU-REPO-LICENCIAS/main";
   var SUPER_RECOVERY_FILE = "super-recovery.json";
+  var LICENSE_POLL_MS = 5 * 60 * 1000;
   var PAGE_STEP = 50;
   var memFallback = null;
   var route = "dashboard";
@@ -460,6 +461,7 @@ tr:last-child td { border-bottom: 0; }
   var lastActivity = Date.now();
   var pendingRecoveryCode = "";
   var superMasterCodePreview = "";
+  var modalBgDownTarget = null;
   var debounceTimers = {};
   var busyForms = {};
   var scanBuffer = "";
@@ -692,7 +694,14 @@ tr:last-child td { border-bottom: 0; }
       return parsed;
     } catch (e) { return base; }
   })();
-  function saveLicense() { license.sig = computeLicenseSig(license); try { localStorage.setItem(SUPER_KEY, JSON.stringify(license)); } catch (e) {} }
+  function saveLicense() {
+    license.sig = computeLicenseSig(license);
+    try {
+      localStorage.setItem(SUPER_KEY, JSON.stringify(license));
+    } catch (e) {
+      toast("No se pudo guardar la licencia en el navegador", "warn");
+    }
+  }
 
   function evaluateLicense() {
     var now = Date.now();
@@ -715,7 +724,7 @@ tr:last-child td { border-bottom: 0; }
 
   function syncRemoteLicense(manual) {
     var base = String(license.remoteBaseUrl || "").trim().replace(/\/+$/, "");
-    var cid = String(license.clientCode || "").trim();
+    var cid = String(license.clientCode || "").trim().toUpperCase();
     if (!base || base.indexOf("TU-USUARIO") !== -1 || !cid) {
       if (manual) toast("Configura URL base del repo y el ID del cliente", "warn");
       return Promise.resolve(false);
@@ -731,7 +740,7 @@ tr:last-child td { border-bottom: 0; }
         var tokenOk = !license.clientToken || (data && String(data.token || "") === String(license.clientToken));
         if (!data || data.active !== true || !tokenOk) {
           license.remoteReason = !tokenOk ? "Token de cliente inválido" : "Suscripción suspendida remotamente";
-          license.lockedManual = true; saveLicense(); syncChrome();
+          license.lockedManual = true; saveLicense(); syncChrome(true);
           if (manual) toast(license.remoteReason, "error");
           return false;
         }
@@ -739,7 +748,7 @@ tr:last-child td { border-bottom: 0; }
         if (data.expiresAt) license.expiresAt = String(data.expiresAt);
         if (data.graceDays != null) license.graceDays = num(data.graceDays, 0, 0);
         license.lastRemoteOkTs = Date.now(); license.remoteReason = ""; license.lockedManual = false; license.clockTampered = false;
-        saveLicense(); syncChrome();
+        saveLicense(); syncChrome(true);
         if (manual) toast("Licencia remota sincronizada");
         return true;
       })
@@ -747,7 +756,7 @@ tr:last-child td { border-bottom: 0; }
         if (timer) clearTimeout(timer);
         var maxOfflineMs = num(license.maxOfflineHours, 72, 1) * 3600000;
         var lastOk = num(license.lastRemoteOkTs, 0, 0);
-        if (lastOk && (Date.now() - lastOk) > maxOfflineMs) { license.remoteReason = "Sin validación remota por más de " + num(license.maxOfflineHours, 72, 1) + "h"; saveLicense(); syncChrome(); }
+        if (lastOk && (Date.now() - lastOk) > maxOfflineMs) { license.remoteReason = "Sin validación remota por más de " + num(license.maxOfflineHours, 72, 1) + "h"; saveLicense(); syncChrome(true); }
         if (manual) toast("Sin conexión al repo de licencias", "warn");
         return false;
       });
@@ -1043,12 +1052,19 @@ tr:last-child td { border-bottom: 0; }
     stopCameraScanner();
     document.getElementById("modal").innerHTML = html;
     document.getElementById("modal-bg").classList.add("open");
+    modalBgDownTarget = null;
     confirmFn = null; adminAuthFn = null; superMasterCodePreview = "";
     if (!keepProdDraft) { prodDraft = null; prodPhotoCleared = false; payableDraftPhoto = ""; }
     focusFirstModalInput();
   }
   function isModalOpen() { var bg = document.getElementById("modal-bg"); return Boolean(bg && bg.classList.contains("open")); }
-  function closeModal() { stopCameraScanner(); document.getElementById("modal-bg").classList.remove("open"); confirmFn = null; adminAuthFn = null; prodDraft = null; prodPhotoCleared = false; payableDraftPhoto = ""; superMasterCodePreview = ""; }
+  function closeModal() {
+    stopCameraScanner();
+    var bg = document.getElementById("modal-bg");
+    if (bg) bg.classList.remove("open");
+    modalBgDownTarget = null;
+    confirmFn = null; adminAuthFn = null; prodDraft = null; prodPhotoCleared = false; payableDraftPhoto = ""; superMasterCodePreview = "";
+  }
   function askConfirm(title, text, fn) {
     confirmFn = fn;
     openModal('<div class="modal-h"><h3 class="card-t">' + esc(title) + '</h3><button type="button" class="btn btn-g btn-sm" data-action="close-modal">✕</button></div><div class="modal-b"><p style="font-size:13.5px">' + esc(text) + '</p></div><div class="modal-f"><button type="button" class="btn btn-g" data-action="close-modal">Cancelar</button><button type="button" class="btn btn-d" data-action="confirm-ok">Confirmar</button></div>');
@@ -1062,10 +1078,10 @@ tr:last-child td { border-bottom: 0; }
     var opts = admins.map(function (a) { return '<option value="' + esc(a.id) + '">' + esc(a.name) + ' (@' + esc(a.username) + ')</option>'; }).join("");
     openModal(
       '<div class="modal-h"><h3 class="card-t">🔐 Autorización de Administrador</h3><button type="button" class="btn btn-g btn-sm" data-action="close-modal">✕</button></div>' +
-      '<form data-form="admin-auth"><div class="modal-b">' +
+      '<form data-form="admin-auth" autocomplete="off"><div class="modal-b">' +
         '<div class="banner"><span>' + esc(reason || "Se requiere contraseña de Administrador para continuar.") + '</span></div>' +
         '<div><label class="label">Administrador</label><select name="adminId" class="select">' + opts + '</select></div>' +
-        '<div><label class="label">Contraseña de Administrador</label><input name="password" type="password" class="input" required></div>' +
+        '<div><label class="label">Contraseña de Administrador</label><input name="password" type="password" class="input" autocomplete="current-password" required></div>' +
         '<div id="adm-auth-err" style="font-size:12px;color:var(--danger);font-weight:700"></div>' +
       '</div><div class="modal-f"><button type="button" class="btn btn-g" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-p">Autorizar</button></div></form>'
     );
@@ -1109,6 +1125,7 @@ tr:last-child td { border-bottom: 0; }
   function packSize(p) { return prodType(p) === "pack" ? Math.max(1, parseInt(p.packUnits, 10) || 1) : 1; }
   function totalProductStock(p) { return prodType(p) === "weight" ? round3(p.stock) : Math.max(0, parseInt(p.stock, 10) || 0); }
   function itemUnitDelta(it) {
+    if (typeof it.unitsDelta === "number" && isFinite(it.unitsDelta)) return it.saleType === "weight" ? round3(it.unitsDelta) : Math.max(0, Math.round(it.unitsDelta));
     if (it.saleType === "weight") return round3(it.qty);
     var mult = it.saleType === "pack" ? Math.max(1, parseInt(it.packUnits, 10) || 1) : 1;
     return Math.max(0, num(it.qty, 0, 0) * mult);
@@ -1329,10 +1346,10 @@ tr:last-child td { border-bottom: 0; }
     var needsSetup = !license.superHash;
     openModal(
       '<div class="modal-h"><h3 class="card-t">🛡️ Modo Súper Usuario</h3><button type="button" class="btn btn-g btn-sm" data-action="close-modal">✕</button></div>' +
-      '<form data-form="super-auth"><div class="modal-b">' +
+      '<form data-form="super-auth" autocomplete="off"><div class="modal-b">' +
         (needsSetup ? '<div class="banner"><span>Primera configuración: crea tu usuario y contraseña maestra.</span></div>' : '') +
-        '<div><label class="label">Usuario Súper</label><input name="username" class="input" value="' + esc(license.superUser || "superadmin") + '" required></div>' +
-        '<div><label class="label">Contraseña Súper</label><input name="password" type="password" class="input" minlength="6" required></div>' +
+        '<div><label class="label">Usuario Súper</label><input id="super-user" name="username" class="input" autocomplete="username" value="' + esc(license.superUser || "superadmin") + '" required></div>' +
+        '<div><label class="label">Contraseña Súper</label><input id="super-pass" name="password" type="password" class="input" autocomplete="' + (needsSetup ? "new-password" : "current-password") + '" minlength="6" required></div>' +
         '<div id="super-err" style="font-size:12px;color:var(--danger);font-weight:700"></div>' +
       '</div><div class="modal-f">' +
         (!needsSetup ? '<button type="button" class="btn btn-g" data-action="open-super-recover">🔑 Recuperar con GitHub</button>' : '') +
@@ -1345,28 +1362,45 @@ tr:last-child td { border-bottom: 0; }
   function openSuperRecoverModal() {
     openModal(
       '<div class="modal-h"><h3 class="card-t">🔑 Recuperar Súper Usuario (GitHub)</h3><button type="button" class="btn btn-g btn-sm" data-action="close-modal">✕</button></div>' +
-      '<form data-form="super-recover"><div class="modal-b">' +
+      '<form data-form="super-recover" autocomplete="off"><div class="modal-b">' +
         '<div><label class="label">URL base raw de GitHub</label><input name="remoteBaseUrl" class="input" value="' + esc(license.remoteBaseUrl) + '" required></div>' +
-        '<div><label class="label">Clave de recuperación</label><input name="ghKey" type="password" class="input" required></div>' +
-        '<div class="grid-2"><input name="newUser" class="input" value="' + esc(license.superUser || "superadmin") + '" required><input name="newPass" type="password" class="input" minlength="6" required></div>' +
+        '<div><label class="label">Clave de recuperación</label><input name="ghKey" type="password" class="input" autocomplete="off" required></div>' +
+        '<div class="grid-2"><input name="newUser" class="input" value="' + esc(license.superUser || "superadmin") + '" required><input name="newPass" type="password" class="input" autocomplete="new-password" minlength="6" required></div>' +
         '<div id="super-rec-err" style="font-size:12px;color:var(--danger);font-weight:700"></div>' +
       '</div><div class="modal-f"><button type="button" class="btn btn-g" data-action="open-super">Volver</button><button type="submit" class="btn btn-s">Restablecer</button></div></form>'
     );
   }
 
-  function buildSuperJsonSnippet() {
-    var codeEl = document.getElementById("super-client-code"), tokEl = document.getElementById("super-client-token");
-    var planEl = document.getElementById("super-plan"), expEl = document.getElementById("super-expires");
-    var graceEl = document.getElementById("super-grace"), lockedEl = document.getElementById("super-locked");
+  function buildSuperJsonPayload() {
+    var codeEl = document.getElementById("super-client-code");
+    var tokEl = document.getElementById("super-client-token");
+    var planEl = document.getElementById("super-plan");
+    var expEl = document.getElementById("super-expires");
+    var graceEl = document.getElementById("super-grace");
+    var lockedEl = document.getElementById("super-locked");
+    var clientCode = ((codeEl && codeEl.value.trim()) || license.clientCode || "CLI-001").toUpperCase();
     var planVal = planEl ? planEl.value : (license.plan || "trial");
-    var expIso = planVal === "lifetime" ? "" : (expEl && expEl.value ? new Date(expEl.value).toISOString() : (license.expiresAt || ""));
-    return "// Archivo: " + ((codeEl && codeEl.value.trim()) || license.clientCode || "CLI-001") + ".json\n" + JSON.stringify({
+    var expIso = planVal === "lifetime"
+      ? ""
+      : (expEl && expEl.value ? new Date(expEl.value).toISOString() : (license.expiresAt || ""));
+    return {
+      clientCode: clientCode,
       active: lockedEl ? !lockedEl.checked : !license.lockedManual,
       plan: planVal,
       token: tokEl ? tokEl.value.trim() : (license.clientToken || ""),
+      issuedAt: new Date().toISOString(),
       expiresAt: expIso,
       graceDays: graceEl ? num(graceEl.value, 0, 0) : num(license.graceDays, 0, 0)
-    }, null, 2);
+    };
+  }
+  function buildSuperJsonSnippet() {
+    var payload = buildSuperJsonPayload();
+    return JSON.stringify(payload, null, 2);
+  }
+  function downloadSuperLicenseJson() {
+    var payload = buildSuperJsonPayload();
+    triggerBlobDownload(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }), payload.clientCode + ".json");
+    toast("Archivo " + payload.clientCode + ".json descargado para GitHub");
   }
   function refreshSuperJsonPreview() { var pre = document.getElementById("super-json-preview"); if (pre) pre.textContent = buildSuperJsonSnippet(); }
   function buildSuperRecoverySnippet() { return "// Archivo: " + SUPER_RECOVERY_FILE + "\n" + JSON.stringify({ active: true, keyHash: "PEGA_AQUI_EL_SHA256_DE_TU_CLAVE" }, null, 2); }
@@ -1384,29 +1418,38 @@ tr:last-child td { border-bottom: 0; }
     var planOpts = Object.keys(PLANS).map(function (k) { return '<option value="' + k + '"' + (planKey === k ? " selected" : "") + '>' + esc(PLANS[k].label) + '</option>'; }).join("");
     var userOpts = state.users.length ? state.users.map(function (u) { return '<option value="' + esc(u.id) + '">' + esc(u.name) + ' (@' + esc(u.username) + ')</option>'; }).join("") : '<option value="">Sin usuarios</option>';
     var hasMaster = Boolean(state.recoveryCodeHash && state.recoveryCodeSalt);
+    var lastSyncTxt = license.lastRemoteOkTs ? fmtDate(new Date(license.lastRemoteOkTs).toISOString()) : "Nunca";
     var masterBoxHtml = superMasterCodePreview
       ? '<div class="banner" style="margin-bottom:6px"><span>Nuevo código maestro activo:</span><div class="field-row"><input id="super-master-code" class="input" style="font-family:monospace;font-weight:900;width:210px" readonly value="' + esc(superMasterCodePreview) + '"><button type="button" class="btn btn-g btn-sm" data-action="copy-field" data-target="super-master-code" data-label="Código maestro">📋 Copiar</button></div></div>'
       : '<div style="font-size:11.5px;color:var(--muted)">Estado actual: ' + (hasMaster ? "Configurado (hash guardado)" : "Sin código maestro configurado") + '</div>';
     openModal(
       '<div class="modal-h"><h3 class="card-t">🛡️ Control de Licencia y Usuarios · ' + esc(status.reason) + '</h3><button type="button" class="btn btn-g btn-sm" data-action="close-modal">✕</button></div>' +
       '<form data-form="super-license"><div class="modal-b">' +
+        '<div style="font-size:11.5px;color:var(--muted)">Auto-verificación en Cloudflare Pages: <strong>cada 5 minutos</strong> · Última sync GitHub: <strong>' + esc(lastSyncTxt) + '</strong></div>' +
         '<div class="grid-2">' +
           '<div><label class="label">ID del cliente</label><div class="field-row"><input id="super-client-code" name="clientCode" class="input" value="' + esc(initialId) + '"><button type="button" class="btn btn-g btn-sm" data-action="gen-client-id">🎲</button><button type="button" class="btn btn-g btn-sm" data-action="copy-field" data-target="super-client-code" data-label="ID">📋</button></div></div>' +
           '<div><label class="label">Token</label><div class="field-row"><input id="super-client-token" name="clientToken" class="input" value="' + esc(initialTok) + '"><button type="button" class="btn btn-g btn-sm" data-action="gen-client-token">🎲</button><button type="button" class="btn btn-g btn-sm" data-action="copy-field" data-target="super-client-token" data-label="Token">📋</button></div></div>' +
         '</div>' +
-        '<div><label class="label">URL base raw GitHub</label><input name="remoteBaseUrl" class="input" value="' + esc(license.remoteBaseUrl) + '"></div>' +
+        '<div><label class="label">URL base raw GitHub (sin barra final)</label><input name="remoteBaseUrl" class="input" value="' + esc(license.remoteBaseUrl) + '"></div>' +
         '<div class="grid-3">' +
           '<div><label class="label">Plan</label><select id="super-plan" name="plan" class="select">' + planOpts + '</select></div>' +
           '<div><label class="label">Vencimiento</label><input id="super-expires" name="expiresAt" type="datetime-local" class="input" value="' + esc(expLocal) + '"' + (planKey === "lifetime" ? " disabled" : "") + '></div>' +
           '<div><label class="label">Gracia (días)</label><input id="super-grace" name="graceDays" type="number" min="0" class="input" value="' + num(license.graceDays, 0, 0) + '"></div>' +
         '</div>' +
         '<div><label class="label">Margen offline (h)</label><input name="maxOfflineHours" type="number" min="1" class="input" value="' + num(license.maxOfflineHours, 72, 1) + '"></div>' +
-        '<label class="switch"><span>Forzar bloqueo</span><input id="super-locked" name="lockedManual" type="checkbox"' + (license.lockedManual ? " checked" : "") + '></label>' +
+        '<label class="switch"><span>Forzar bloqueo (active: false en JSON)</span><input id="super-locked" name="lockedManual" type="checkbox"' + (license.lockedManual ? " checked" : "") + '></label>' +
         '<label class="switch"><span>Limpiar alerta de reloj</span><input name="clearClock" type="checkbox"></label>' +
+        '<div class="label">JSON para subir a GitHub (&lt;ID&gt;.json)</div>' +
         '<div id="super-json-preview" class="json-preview"></div>' +
         '<div class="sec-box"><div class="label">🔑 Código Maestro del Administrador (Recuperación y Reset)</div>' + masterBoxHtml + '<div class="field-row"><input id="super-custom-master" class="input" placeholder="Código personalizado (opcional, ej. GP-ADMIN-2026)"><button type="button" class="btn btn-w btn-sm" data-action="super-reset-master-code">♻️ Restablecer Clave Maestra</button></div></div>' +
         '<div class="sec-box"><div class="label">Restablecer clave de usuario</div><div class="grid-2"><select id="super-target-user" class="select">' + userOpts + '</select><div class="field-row"><input id="super-user-newpass" type="password" class="input" minlength="4" placeholder="Nueva clave"><button type="button" class="btn btn-s btn-sm" data-action="super-reset-user-pass">Restablecer</button></div></div><div class="json-preview">' + esc(buildSuperRecoverySnippet()) + '</div></div>' +
-      '</div><div class="modal-f"><button type="button" class="btn btn-i" data-action="sync-remote-lic">🔄 Sincronizar</button><button type="submit" class="btn btn-s">Aplicar Licencia</button></div></form>' +
+      '</div><div class="modal-f">' +
+        '<button type="button" class="btn btn-w btn-sm" data-action="super-generate-license">⚡ Generar licencia</button>' +
+        '<button type="button" class="btn btn-g btn-sm" data-action="copy-field" data-target="super-json-preview" data-label="JSON de licencia">📋 Copiar JSON</button>' +
+        '<button type="button" class="btn btn-s btn-sm" data-action="super-download-json">⬇️ Descargar .json</button>' +
+        '<button type="button" class="btn btn-i btn-sm" data-action="sync-remote-lic">🔄 Sincronizar</button>' +
+        '<button type="submit" class="btn btn-p btn-sm">Aplicar Licencia</button>' +
+      '</div></form>' +
       '<form data-form="super-create-user" class="modal-b" style="border-top:1px solid var(--border);background:var(--surface-2)">' +
         '<div class="label">➕ Crear nuevo usuario desde Súper Usuario</div>' +
         '<div class="grid-4"><input name="name" class="input" placeholder="Nombre" required><input name="username" class="input" placeholder="Usuario" required><select id="super-new-role" name="role" class="select"><option value="cashier">Cajero</option><option value="admin">Administrador</option></select><input name="password" type="password" class="input" minlength="4" placeholder="Contraseña" required></div>' +
@@ -1794,6 +1837,21 @@ tr:last-child td { border-bottom: 0; }
     });
   }
 
+  function computePaymentBreakdownBase() {
+    var totals = {};
+    filteredSales().forEach(function (s) {
+      (s.payments || []).forEach(function (pm) {
+        var m = pm.method || "Otro";
+        totals[m] = roundBase((totals[m] || 0) + toBase(num(pm.amountCur, 0), pm.currency || state.settings.baseCurrency));
+      });
+      (s.abonos || []).forEach(function (ab) {
+        var m = ab.method || "Efectivo";
+        totals[m] = roundBase((totals[m] || 0) + num(ab.amountBase, 0));
+      });
+    });
+    return totals;
+  }
+
   function renderDashboard() {
     var okSales = filteredSales();
     var rev = okSales.reduce(function (a, s) { return a + num(s.totalBase, 0); }, 0);
@@ -1803,13 +1861,7 @@ tr:last-child td { border-bottom: 0; }
     var debt = state.sales.reduce(function (a, s) { return a + saleDebtBase(s); }, 0);
     var invCost = state.products.reduce(function (a, p) { return a + num(p.cost, 0) * totalProductStock(p); }, 0);
     var soonPay = dueSoonPayables();
-    var pmTotals = {};
-    okSales.forEach(function (s) {
-      (s.payments || []).forEach(function (pm) {
-        var m = pm.method || "Otro";
-        pmTotals[m] = (pmTotals[m] || 0) + toBase(num(pm.amountCur, 0), pm.currency || state.settings.baseCurrency);
-      });
-    });
+    var pmTotals = computePaymentBreakdownBase();
     var pmHtml = Object.keys(pmTotals).map(function (k) {
       return '<span class="fx-chip">' + esc(k) + ': ' + fmtBase(pmTotals[k]) + '</span>';
     }).join("") || '<span class="fx-chip">Sin cobros registrados</span>';
@@ -1904,15 +1956,21 @@ tr:last-child td { border-bottom: 0; }
     var c = document.getElementById("sales-chart"); if (!c || !c.getContext) return;
     var ctx = c.getContext("2d"), w = c.width, h = c.height; ctx.clearRect(0, 0, w, h);
     chartBars = [];
-    var map = {}; salesList.forEach(function (s) { var d = String(s.date).slice(5, 10); map[d] = (map[d] || 0) + fromBase(num(s.totalBase, 0), displayCur); });
-    var keys = Object.keys(map).slice(0, 10).reverse();
+    var map = {};
+    salesList.forEach(function (s) {
+      var isoDay = String(s.date || "").slice(0, 10);
+      if (!isoDay) return;
+      map[isoDay] = (map[isoDay] || 0) + fromBase(num(s.totalBase, 0), displayCur);
+    });
+    var keys = Object.keys(map).sort(function (a, b) { return a.localeCompare(b); }).slice(-10);
     if (!keys.length) { ctx.fillStyle = "#64748b"; ctx.font = "14px sans-serif"; ctx.fillText("Sin datos en el rango seleccionado.", 24, 40); return; }
     var maxV = Math.max.apply(null, keys.map(function (k) { return map[k]; }).concat([1]));
     var barW = Math.max(28, Math.floor((w - 80) / keys.length) - 12);
     keys.forEach(function (k, i) {
       var val = map[k], bh = Math.round((val / maxV) * (h - 70)), x = 40 + i * (barW + 12), y = h - 35 - bh;
+      var lbl = k.slice(5, 10);
       ctx.fillStyle = "#4f46e5"; ctx.fillRect(x, y, barW, bh);
-      ctx.fillStyle = "#64748b"; ctx.font = "11px sans-serif"; ctx.fillText(k, x, h - 14); ctx.fillText(val.toFixed(0), x, y - 6);
+      ctx.fillStyle = "#64748b"; ctx.font = "11px sans-serif"; ctx.fillText(lbl, x, h - 14); ctx.fillText(val.toFixed(0), x, y - 6);
       chartBars.push({ x: x, y: y, w: barW, h: bh, label: k, value: fmtMoney(val, displayCur) });
     });
   }
@@ -1950,6 +2008,7 @@ tr:last-child td { border-bottom: 0; }
       posPaymentsInit = true;
     }
   }
+
   function calcSplitSummary(totalCur) {
     var dec = getCur(posCur).decimals;
     var targetCur = Number(num(totalCur, 0).toFixed(dec));
@@ -1958,9 +2017,10 @@ tr:last-child td { border-bottom: 0; }
     var creditSum = Number(posPayments.reduce(function (s, r) { return r.method === "Crédito" ? s + num(r.amount, 0, 0) : s; }, 0).toFixed(dec));
     var paidSum = Number(posPayments.reduce(function (s, r) { return r.method !== "Crédito" ? s + num(r.amount, 0, 0) : s; }, 0).toFixed(dec));
     var diff = Number((targetCur - allocated).toFixed(dec));
+    var creditExcess = (creditSum > 0.005 && diff < -0.005) ? Math.abs(diff) : 0;
     var faltante = diff > 0.005 ? diff : 0;
     var vuelto = (diff < -0.005 && creditSum <= 0.005) ? Math.abs(diff) : 0;
-    return { allocated: allocated, creditSum: creditSum, paidSum: paidSum, faltante: faltante, vuelto: vuelto };
+    return { allocated: allocated, creditSum: creditSum, paidSum: paidSum, faltante: faltante, vuelto: vuelto, creditExcess: creditExcess };
   }
 
   function addCartItem(pid, qtyAdd, selectedSize) {
@@ -1972,8 +2032,12 @@ tr:last-child td { border-bottom: 0; }
     if (round3(cartUnitsFor(pid) + addedUnits) > availableQty(p)) { toast("Stock insuficiente (unidades disponibles: " + availableQty(p) + ")", "warn"); return; }
     var sz = (p.sizes && p.sizes.length) ? (selectedSize || p.sizes[0]) : "";
     var ex = cart.find(function (c) { return c.productId === pid && (c.size || "") === sz; });
-    if (ex) ex.qty = round3(ex.qty + step);
-    else cart.push({ productId: p.id, name: p.name, saleType: t, packUnits: mult, size: sz, qty: step, discountBase: 0, priceBase: num(p.price, 0, 0), costBase: num(p.cost, 0, 0) });
+    if (ex) {
+      ex.qty = round3(ex.qty + step);
+      ex.unitsDelta = t === "weight" ? ex.qty : Math.round(ex.qty * mult);
+    } else {
+      cart.push({ productId: p.id, name: p.name, saleType: t, packUnits: mult, unitsDelta: addedUnits, size: sz, qty: step, discountBase: 0, priceBase: num(p.price, 0, 0), costBase: num(p.cost, 0, 0) });
+    }
     posPaymentsInit = false;
     renderCart();
     var badge = document.getElementById("pos-badge-" + pid);
@@ -2090,7 +2154,10 @@ tr:last-child td { border-bottom: 0; }
     var stBox = document.getElementById("pos-split-status");
     if (!stBox) return;
     var sum = calcSplitSummary(totalCur);
-    if (sum.faltante > 0.005) {
+    if (sum.creditExcess > 0.005) {
+      stBox.className = "split-status split-pending";
+      stBox.innerHTML = '<span>Crédito excede el total</span><span>-' + fmtMoney(sum.creditExcess, posCur) + '</span>';
+    } else if (sum.faltante > 0.005) {
       stBox.className = "split-status split-pending";
       stBox.innerHTML = '<span>Faltante por cubrir</span><span>' + fmtMoney(sum.faltante, posCur) + '</span>';
     } else if (sum.vuelto > 0.005) {
@@ -2306,7 +2373,10 @@ tr:last-child td { border-bottom: 0; }
       '<div class="card"><div class="table-wrap"><table><thead><tr><th>Folio</th><th>Cliente</th><th>Detalle</th><th>Estado</th><th style="text-align:right">Acción</th></tr></thead><tbody>' + (rows || '<tr><td colspan="5"><div class="empty">Sin reservas.</div></td></tr>') + '</tbody></table></div></div>';
   }
 
-  function renderReturns() {
+  function renderReturnsMatches() {
+    var box = document.getElementById("ret-sale-matches");
+    var selBox = document.getElementById("ret-sale-selected");
+    if (!box) return;
     var q = returnsSaleSearch.toLowerCase().trim();
     var matches = state.sales.filter(function (s) {
       if (s.status === "Anulada") return false;
@@ -2315,10 +2385,19 @@ tr:last-child td { border-bottom: 0; }
         String(s.clientName || "").toLowerCase().indexOf(q) !== -1 ||
         String(s.clientCedula || "").toLowerCase().indexOf(q) !== -1;
     }).slice(0, 12);
-    var matchChips = matches.map(function (s) {
+    box.innerHTML = matches.map(function (s) {
       var active = returnsSelectedSaleId === s.id;
       return '<button type="button" class="btn btn-sm ' + (active ? "btn-p" : "btn-g") + '" data-action="ret-pick-sale" data-id="' + esc(s.id) + '">' + esc(s.id) + ' · ' + esc(s.clientName) + ' (' + fmtBase(s.totalBase) + ')</button>';
-    }).join("");
+    }).join("") || '<span style="font-size:11.5px;color:var(--muted)">Sin facturas coincidentes.</span>';
+    if (selBox) {
+      var selectedSale = state.sales.find(function (s) { return s.id === returnsSelectedSaleId; });
+      selBox.innerHTML = selectedSale
+        ? 'Factura seleccionada: <strong>' + esc(selectedSale.id) + '</strong> · ' + esc(selectedSale.clientName) + ' · Ítems: ' + esc((selectedSale.items || []).map(function (it) { return it.qty + "x " + it.name; }).join(", "))
+        : '';
+    }
+  }
+
+  function renderReturns() {
     var selectedSale = state.sales.find(function (s) { return s.id === returnsSelectedSaleId; });
     var prodOpts = '<option value="">Seleccionar producto (opcional)</option>' + state.products.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + ' (' + esc(p.sku) + ')</option>'; }).join("");
     var rows = state.returnsExchanges.map(function (r) {
@@ -2326,11 +2405,12 @@ tr:last-child td { border-bottom: 0; }
     }).join("");
     document.getElementById("content").innerHTML =
       '<div class="card" style="margin-bottom:12px"><div class="card-h"><h3 class="card-t">Registrar Cambio o Devolución</h3>' + (isCashier() && !hasPerm("canReturn") ? '<span class="badge b-warn">Requiere clave de Admin</span>' : '') + '</div><form data-form="return-create" class="card-b" style="display:flex;flex-direction:column;gap:8px">' +
-        '<div class="sec-box"><label class="label">Buscar factura registrada (por folio, cliente o cédula)</label><input id="ret-sale-q" class="input" placeholder="Ej. FAC-1001, nombre o cédula..." value="' + esc(returnsSaleSearch) + '"><div class="quick-strip">' + (matchChips || '<span style="font-size:11.5px;color:var(--muted)">Sin facturas coincidentes.</span>') + '</div>' + (selectedSale ? '<div style="font-size:12px;color:var(--muted)">Factura seleccionada: <strong>' + esc(selectedSale.id) + '</strong> · ' + esc(selectedSale.clientName) + ' · Ítems: ' + esc((selectedSale.items || []).map(function (it) { return it.qty + "x " + it.name; }).join(", ")) + '</div>' : '') + '</div>' +
+        '<div class="sec-box"><label class="label">Buscar factura registrada (por folio, cliente o cédula)</label><input id="ret-sale-q" class="input" placeholder="Ej. FAC-1001, nombre o cédula..." value="' + esc(returnsSaleSearch) + '"><div id="ret-sale-matches" class="quick-strip"></div><div id="ret-sale-selected" style="font-size:12px;color:var(--muted)"></div></div>' +
         '<div class="grid-4"><select name="kind" class="select"><option value="devolucion">Devolución</option><option value="cambio">Cambio</option></select><input id="ret-sale-ref" name="saleRef" class="input" placeholder="Factura (ej. FAC-1001)" value="' + esc(selectedSale ? selectedSale.id : returnsSaleSearch) + '"><select name="productId" class="select">' + prodOpts + '</select><input name="qty" type="number" step="0.001" min="0" class="input" placeholder="Cant. a reingresar (und/kg)" value="1"></div>' +
         '<div class="grid-3"><input name="reason" class="input" placeholder="Motivo" required><div><div class="money-box"><input id="ret-amt" name="amount" type="number" step="0.01" min="0" class="input" placeholder="Monto reembolso/ajuste" required><select id="ret-cur" name="currency" class="select">' + currencyOptsHtml(displayCur) + '</select></div><div id="ret-fx" class="fx-note"></div></div><button class="btn btn-p" type="submit">Guardar y Reingresar Stock</button></div>' +
       '</form></div>' +
       '<div class="card"><div class="table-wrap"><table><thead><tr><th>Folio</th><th>Tipo</th><th>Factura</th><th>Producto</th><th>Motivo</th><th>Monto</th></tr></thead><tbody>' + (rows || '<tr><td colspan="6"><div class="empty">Sin cambios ni devoluciones.</div></td></tr>') + '</tbody></table></div></div>';
+    renderReturnsMatches();
   }
 
   function renderExpenses() {
@@ -2386,13 +2466,18 @@ tr:last-child td { border-bottom: 0; }
   }
 
   function renderCashClose() {
-    var totalSales = filteredSales().reduce(function (a, s) { return a + num(s.totalBase, 0); }, 0);
-    var totalExp = state.expenses.reduce(function (a, e) { return a + num(e.amountBase, 0); }, 0);
-    var expectedNet = Math.max(0, totalSales - totalExp);
-    var rows = state.cashCloses.map(function (c) { return '<tr><td>' + fmtDate(c.date) + '</td><td>' + fmtBase(c.systemTotal) + '</td><td>' + fmtBase(c.countedTotal) + '</td><td>' + fmtBase(c.diff) + '</td></tr>'; }).join("");
+    var pmTotals = computePaymentBreakdownBase();
+    var cashExpected = Math.max(0, roundBase(num(pmTotals["Efectivo"], 0) - state.expenses.reduce(function (a, e) { return a + num(e.amountBase, 0); }, 0)));
+    var pmChips = Object.keys(pmTotals).map(function (k) {
+      return '<span class="fx-chip">' + esc(k) + ': ' + fmtBase(pmTotals[k]) + '</span>';
+    }).join("") || '<span class="fx-chip">Sin cobros registrados</span>';
+    var rows = state.cashCloses.map(function (c) {
+      var bd = c.breakdown ? Object.keys(c.breakdown).map(function (k) { return k + ": " + fmtBase(c.breakdown[k]); }).join(" · ") : "-";
+      return '<tr><td>' + fmtDate(c.date) + '</td><td>' + fmtBase(c.systemTotal) + '</td><td>' + fmtBase(c.countedTotal) + '</td><td><strong>' + fmtBase(c.diff) + '</strong></td><td style="font-size:11px;color:var(--muted)">' + esc(bd) + '</td></tr>';
+    }).join("");
     document.getElementById("content").innerHTML =
-      '<div class="card" style="margin-bottom:12px"><div class="card-h"><h3 class="card-t">Nuevo Corte · Ventas: ' + fmtBase(totalSales) + ' · Gastos: ' + fmtBase(totalExp) + ' · Neto ref: ' + fmtBase(expectedNet) + '</h3></div><form data-form="cashclose-create" class="card-b"><div class="money-box"><input id="cc-amt" name="counted" type="number" step="0.01" min="0" class="input" placeholder="Efectivo contado" required><select id="cc-cur" name="currency" class="select">' + currencyOptsHtml(displayCur) + '</select><button class="btn btn-p" type="submit">Cerrar Caja</button></div><div id="cc-fx" class="fx-note"></div></form></div>' +
-      '<div class="card"><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Sistema</th><th>Contado</th><th>Diferencia</th></tr></thead><tbody>' + (rows || '<tr><td colspan="4"><div class="empty">Sin cortes.</div></td></tr>') + '</tbody></table></div></div>';
+      '<div class="card" style="margin-bottom:12px"><div class="card-h"><h3 class="card-t">Nuevo Corte · Efectivo esperado: ' + fmtBase(cashExpected) + '</h3><div class="fx-note" style="margin:0">' + pmChips + '</div></div><form data-form="cashclose-create" class="card-b"><div class="money-box"><input id="cc-amt" name="counted" type="number" step="0.01" min="0" class="input" placeholder="Efectivo contado" required><select id="cc-cur" name="currency" class="select">' + currencyOptsHtml(displayCur) + '</select><button class="btn btn-p" type="submit">Cerrar Caja</button></div><div id="cc-fx" class="fx-note"></div></form></div>' +
+      '<div class="card"><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Efectivo Esp.</th><th>Contado</th><th>Diferencia</th><th>Desglose Métodos</th></tr></thead><tbody>' + (rows || '<tr><td colspan="5"><div class="empty">Sin cortes.</div></td></tr>') + '</tbody></table></div></div>';
   }
 
   function renderClients() {
@@ -2529,798 +2614,920 @@ tr:last-child td { border-bottom: 0; }
     var debt = saleDebtBase(s);
     if (debt > 0.005) {
       var debtReduction = Math.min(debt, refundBase);
-      s.totalBase = Math.max(num(s.paidBase, 0), roundBase(num(s.totalBase, 0) - debtReduction));
+      s.totalBase = Math.max(0, roundBase(num(s.totalBase, 0) - debtReduction));
+      if (saleDebtBase(s) <= 0.005) s.status = "Completada";
     }
-    state.returnsExchanges.unshift({ id: "DEV-" + (101 + state.returnsExchanges.length), date: new Date().toISOString(), kind: "devolucion", saleRef: s.id, productName: "Parcial", reason: form.reason.value.trim(), amountBase: refundBase });
+    state.returnsExchanges.unshift({ id: uid("DEV"), date: new Date().toISOString(), kind: "devolucion", saleRef: s.id, productName: "Parcial", reason: form.reason.value.trim(), amountBase: refundBase });
     logAudit("Devolución parcial", s.id + " · " + fmtBase(refundBase));
-    saveState(); closeModal(); renderSalesRows(); toast("Devolución parcial registrada");
+    saveState(); closeModal(); renderSales(); renderCredit();
+    toast("Devolución parcial procesada");
   }
 
-  function resolveCurrencyValue(rawCur) {
-    if (typeof rawCur === "string" && rawCur) return rawCur;
-    if (rawCur && typeof rawCur.value === "string" && rawCur.value) return rawCur.value;
-    return displayCur;
-  }
-
-  function commitGeneralReturn(form) {
-    var kindRet = form.kind.value === "cambio" ? "cambio" : "devolucion";
-    var saleRef = form.saleRef.value.trim();
-    var reason = form.reason.value.trim();
-    var retCur = resolveCurrencyValue(form.currency);
-    var amtBase = toBase(num(form.amount.value, 0, 0), retCur);
-    var qtyRet = num(form.qty.value, 0, 0);
-    var prod = state.products.find(function (x) { return x.id === form.productId.value; });
-    if (prod && qtyRet > 0) {
-      var deltaRet = prodType(prod) === "weight" ? round3(qtyRet) : Math.round(qtyRet * packSize(prod));
-      applyStockDelta(prod.id, deltaRet, kindRet === "cambio" ? "Cambio" : "Devolución", saleRef || "DEV", reason);
+  function completeCheckout() {
+    if (!hasPerm("canCheckout")) { toast("Sin permiso para cobrar en POS", "warn"); return; }
+    if (!cart.length) { toast("Agrega productos al carrito", "warn"); return; }
+    var t = calcCart();
+    var totalCur = Number(fromBase(t.total, posCur).toFixed(getCur(posCur).decimals));
+    var sum = calcSplitSummary(totalCur);
+    if (sum.creditExcess > 0.005) { toast("El monto a crédito excede el total", "error"); return; }
+    if (sum.faltante > 0.005) { toast("Falta por cubrir " + fmtMoney(sum.faltante, posCur) + " (o asígnalo a Crédito)", "warn"); return; }
+    if (sum.creditSum > 0.005 && !hasPerm("canCredit")) { toast("Sin permiso para vender a Crédito", "warn"); return; }
+    var cli = posClientId ? findClientById(posClientId) : null;
+    if (sum.creditSum > 0.005 && !cli) { toast("Selecciona un cliente para vender a Crédito", "error"); return; }
+    var creditBase = toBase(sum.creditSum, posCur);
+    if (cli && creditBase > 0.005) {
+      var lim = num(cli.creditLimitBase, 0);
+      var currentDebt = clientDebtBase(cli.id);
+      if (lim > 0 && (currentDebt + creditBase) > lim + 0.005) {
+        toast("Límite de crédito excedido para " + cli.name + " (disponible: " + fmtBase(Math.max(0, lim - currentDebt)) + ")", "error");
+        return;
+      }
     }
-    var retObj = { id: "DEV-" + (101 + state.returnsExchanges.length), date: new Date().toISOString(), kind: kindRet, saleRef: saleRef, productName: prod ? prod.name : "", reason: reason, amountBase: amtBase };
-    state.returnsExchanges.unshift(retObj);
-    logAudit(kindRet === "cambio" ? "Cambio" : "Devolución", retObj.id + " · " + (saleRef || "-") + " · " + fmtBase(amtBase) + " (" + retCur + ")");
-    saveState(); renderReturns(); toast("Registrado y stock reingresado");
+
+    var invErr = false;
+    cart.forEach(function (it) {
+      var p = state.products.find(function (x) { return x.id === it.productId; });
+      if (!p || itemUnitDelta(it) > availableQty(p)) invErr = true;
+    });
+    if (invErr) { toast("Stock insuficiente en uno o más ítems", "error"); return; }
+
+    var saleId = "FAC-" + Math.floor(1000 + Math.random() * 9000);
+    var paidBase = Math.max(0, roundBase(t.total - creditBase));
+    var u = currentUser();
+    var creditBalUsedBase = 0;
+    if (cli && num(cli.creditBalanceBase, 0) > 0.005 && creditBase <= 0.005) {
+      creditBalUsedBase = Math.min(num(cli.creditBalanceBase, 0), t.total);
+      cli.creditBalanceBase = roundBase(num(cli.creditBalanceBase, 0) - creditBalUsedBase);
+    }
+
+    var sale = {
+      id: saleId, date: new Date().toISOString(), clientId: cli ? cli.id : "",
+      clientName: cli ? cli.name : "Cliente General", clientCedula: cli ? (cli.cedula || "") : "",
+      cashierName: u ? u.name : "Operador", currency: posCur,
+      subtotalBase: t.sub, discountBase: t.disc, taxBase: t.tax,
+      totalBase: t.total, paidBase: paidBase, creditBalanceUsedBase: creditBalUsedBase,
+      payments: posPayments.map(function (r) { return { method: r.method, amountCur: num(r.amount, 0, 0), currency: posCur }; }),
+      abonos: [], returnedItems: [],
+      status: creditBase > 0.005 ? "Crédito Pendiente" : "Completada",
+      items: cart.map(function (c) { return Object.assign({}, c); })
+    };
+    cart.forEach(function (it) { applyStockDelta(it.productId, -itemUnitDelta(it), "Venta", saleId, sale.clientName); });
+    state.sales.unshift(sale);
+    state.backupMeta.salesSinceExport = num(state.backupMeta.salesSinceExport, 0, 0) + 1;
+    logAudit("Venta POS", saleId + " · " + fmtBase(sale.totalBase) + (creditBase > 0.005 ? " · Crédito " + fmtBase(creditBase) : ""));
+    cart = []; posCouponCode = ""; posPayments = []; posPaymentsInit = false;
+    saveState(); renderPOS(); openReceipt(sale);
+    toast("Venta " + saleId + " registrada");
   }
 
-  var ACTIONS = {
-    "nav": function (btn) { navigate(btn.getAttribute("data-route")); },
-    "open-sidebar": function () { setSidebar(true); },
-    "close-sidebar": function () { setSidebar(false); },
-    "toggle-theme": function () { state.settings.theme = state.settings.theme === "dark" ? "light" : "dark"; logAudit("Tema", state.settings.theme); saveState(); if (route === "settings") renderSettings(); },
-    "toggle-kiosk": function () { var on = document.body.classList.toggle("kiosk"); logAudit("Modo Kiosco", on ? "Activado" : "Desactivado"); saveState(); },
-    "lock-session": function () { logAudit("Bloqueo manual", "Sesión bloqueada"); saveState(); sessionUnlocked = false; syncLockScreen(); },
-    "open-super": openSuperAuthModal,
-    "open-super-recover": openSuperRecoverModal,
-    "gen-client-id": function () { var ci = document.getElementById("super-client-code"); if (ci) ci.value = generateClientId(); refreshSuperJsonPreview(); },
-    "gen-client-token": function () { var ti = document.getElementById("super-client-token"); if (ti) ti.value = generateClientToken(); refreshSuperJsonPreview(); },
-    "copy-field": function (btn) { var el = document.getElementById(btn.getAttribute("data-target")); if (el) copyText(el.value, btn.getAttribute("data-label") || "Valor"); },
-    "super-reset-master-code": function () {
+  function parkCurrentSale() {
+    if (!hasPerm("canParkSale")) { toast("Sin permiso para poner en espera", "warn"); return; }
+    if (!cart.length) { toast("No hay ítems en la lista de compra", "warn"); return; }
+    var cli = posClientId ? findClientById(posClientId) : null;
+    var t = calcCart();
+    state.parkedSales.unshift({
+      id: uid("ESP"), date: new Date().toISOString(),
+      clientId: cli ? cli.id : "", clientName: cli ? cli.name : "Cliente General", clientCedula: cli ? (cli.cedula || "") : "",
+      totalBase: t.total, items: cart.map(function (c) { return Object.assign({}, c); })
+    });
+    cart = []; posCouponCode = ""; posPayments = []; posPaymentsInit = false;
+    logAudit("Compra en espera", cli ? cli.name : "Cliente General");
+    saveState(); renderPOS();
+    toast("Compra puesta en espera");
+  }
+
+  function handleAction(el, e) {
+    var act = el.getAttribute("data-action");
+    if (act === "modal-bg") {
+      if (e && e.target === el && modalBgDownTarget === el) closeModal();
+      modalBgDownTarget = null;
+      return;
+    }
+    if (act === "close-modal") { closeModal(); return; }
+    if (act === "confirm-ok") { var fn = confirmFn; closeModal(); if (fn) fn(); return; }
+    if (act === "open-sidebar") { setSidebar(true); return; }
+    if (act === "close-sidebar") { setSidebar(false); return; }
+    if (act === "nav") { navigate(el.getAttribute("data-route")); return; }
+    if (act === "export-json") { exportJSON("gestorpro-v9"); return; }
+    if (act === "import-json-trigger") { var inp = document.getElementById("import-json-input"); if (inp) { inp.value = ""; inp.click(); } return; }
+    if (act === "csv-sales") { exportCSV("sales"); return; }
+    if (act === "csv-inv") { exportCSV("inv"); return; }
+    if (act === "toggle-kiosk") { document.body.classList.toggle("kiosk"); return; }
+    if (act === "toggle-theme") { state.settings.theme = state.settings.theme === "dark" ? "light" : "dark"; saveState(); if (route === "dashboard") drawSalesChart(filteredSales()); return; }
+    if (act === "open-scanner") { openScannerModal(el.getAttribute("data-target") || "pos"); return; }
+    if (act === "reopen-product-modal") { openProductModal(prodDraft && prodDraft.id ? prodDraft.id : "", true); return; }
+    if (act === "open-switch") { openSwitchSessionModal(); return; }
+    if (act === "open-recover") { openRecoverModal(); return; }
+    if (act === "open-factory-reset") { openFactoryResetModal(); return; }
+    if (act === "open-new-client-pos") { openNewClientModal("pos"); return; }
+    if (act === "open-new-client-res") { openNewClientModal("reservations"); return; }
+    if (act === "open-super") { openSuperAuthModal(); return; }
+    if (act === "open-super-recover") { openSuperRecoverModal(); return; }
+    if (act === "sync-remote-lic") { syncRemoteLicense(true); return; }
+    if (act === "gen-client-id") { var i1 = document.getElementById("super-client-code"); if (i1) i1.value = generateClientId(); refreshSuperJsonPreview(); return; }
+    if (act === "gen-client-token") { var i2 = document.getElementById("super-client-token"); if (i2) i2.value = generateClientToken(); refreshSuperJsonPreview(); return; }
+    if (act === "super-generate-license") {
+      var codeEl = document.getElementById("super-client-code"), tokEl = document.getElementById("super-client-token"), planEl = document.getElementById("super-plan"), expEl = document.getElementById("super-expires");
+      if (codeEl && !codeEl.value.trim()) codeEl.value = generateClientId();
+      if (tokEl && !tokEl.value.trim()) tokEl.value = generateClientToken();
+      var pKey = planEl ? planEl.value : "trial";
+      if (expEl && pKey !== "lifetime") expEl.value = toLocalDatetimeValue(computePlanExpiration(pKey));
+      refreshSuperJsonPreview(); toast("Licencia generada para copiar o descargar"); return;
+    }
+    if (act === "super-download-json") { downloadSuperLicenseJson(); return; }
+    if (act === "copy-field") { var targetEl = document.getElementById(el.getAttribute("data-target")); copyText(targetEl ? (targetEl.value !== undefined ? targetEl.value : targetEl.textContent) : "", el.getAttribute("data-label")); return; }
+    if (act === "copy-pending-recovery") { copyText(pendingRecoveryCode, "Código maestro"); return; }
+    if (act === "close-recovery-ack") { var ack = document.getElementById("rec-ack"); if (ack && !ack.checked) { toast("Marca que guardaste el código", "warn"); return; } pendingRecoveryCode = ""; closeModal(); syncLockScreen(); return; }
+    if (act === "super-reset-master-code") {
       var customEl = document.getElementById("super-custom-master");
       var newCode = (customEl && customEl.value.trim()) ? customEl.value.trim().toUpperCase() : generateRecoveryCode();
       var salt = makeSalt();
       hashSecret(newCode, salt).then(function (h) {
         state.recoveryCodeSalt = salt; state.recoveryCodeHash = h;
         superMasterCodePreview = newCode;
-        logAudit("Súper restableció clave maestra", "Código maestro regenerado");
-        saveState(); openSuperPanelModal(); toast("Clave maestra restablecida");
+        logAudit("Clave maestra restablecida", "Por Súper Usuario");
+        saveState(); openSuperPanelModal();
+        toast("Clave maestra actualizada");
       });
-    },
-    "super-reset-user-pass": function () {
-      var sel = document.getElementById("super-target-user"), inp = document.getElementById("super-user-newpass");
-      if (!sel || !inp || inp.value.length < 4) { toast("Ingresa una clave de al menos 4 caracteres", "warn"); return; }
-      var u = state.users.find(function (x) { return x.id === sel.value; }); if (!u) return;
+      return;
+    }
+    if (act === "super-reset-user-pass") {
+      var uidSel = document.getElementById("super-target-user"), passEl = document.getElementById("super-user-newpass");
+      var targetUser = state.users.find(function (u) { return u.id === (uidSel && uidSel.value); });
+      var newPass = passEl ? passEl.value : "";
+      if (!targetUser || newPass.length < 4) { toast("Selecciona usuario y clave (mín. 4)", "warn"); return; }
       var salt = makeSalt();
-      hashPassword(inp.value, salt).then(function (h) { u.salt = salt; u.passHash = h; logAudit("Súper restableció clave", "@" + u.username); saveState(); inp.value = ""; toast("Contraseña actualizada"); });
-    },
-    "sync-remote-lic": function () { syncRemoteLicense(true); },
-    "open-switch": openSwitchSessionModal,
-    "open-recover": openRecoverModal,
-    "open-factory-reset": openFactoryResetModal,
-    "open-new-client-pos": function () { if (!hasPerm("canManageClients")) { toast("Sin permiso para crear clientes", "warn"); return; } openNewClientModal("pos"); },
-    "open-new-client-res": function () { if (!hasPerm("canManageClients")) { toast("Sin permiso para crear clientes", "warn"); return; } openNewClientModal("reservations"); },
-    "copy-pending-recovery": function () { copyText(pendingRecoveryCode, "Código maestro"); },
-    "close-recovery-ack": function () { var ack = document.getElementById("rec-ack"); if (ack && !ack.checked) { toast("Marca la casilla de confirmación", "warn"); return; } closeModal(); syncLockScreen(); },
-    "pick-lock-user": function (btn) { var u = document.getElementById("lock-user"), p = document.getElementById("lock-pass"); if (u) u.value = btn.getAttribute("data-username") || ""; if (p) p.focus(); },
-    "switch-pick": function (btn) { var u = state.users.find(function (x) { return x.id === btn.getAttribute("data-id"); }); if (u) { document.getElementById("sw-user").value = u.username; document.getElementById("sw-pass").focus(); } },
-    "user-switch-quick": function (btn) { openSwitchSessionModal(); setTimeout(function () { var u = document.getElementById("sw-user"); if (u) u.value = btn.getAttribute("data-username") || ""; }, 30); },
-    "edit-cashier-perms": function (btn) { openCashierPermsModal(btn.getAttribute("data-id")); },
-    "user-del": function (btn) {
+      hashPassword(newPass, salt).then(function (h) { targetUser.salt = salt; targetUser.passHash = h; logAudit("Clave restablecida por Súper", "@" + targetUser.username); saveState(); if (passEl) passEl.value = ""; toast("Clave actualizada"); });
+      return;
+    }
+    if (act === "lock-session") { sessionUnlocked = false; logAudit("Bloqueo manual", "Sesión bloqueada"); saveState(); return; }
+    if (act === "pick-lock-user") { var lu = document.getElementById("lock-user"), lp = document.getElementById("lock-pass"); if (lu) lu.value = el.getAttribute("data-username") || ""; if (lp) lp.focus(); return; }
+    if (act === "switch-pick") { var u = state.users.find(function (x) { return x.id === el.getAttribute("data-id"); }); var su = document.getElementById("sw-user"), sp = document.getElementById("sw-pass"); if (u && su) su.value = u.username; if (sp) sp.focus(); return; }
+    if (act === "user-switch-quick") { var un = el.getAttribute("data-username") || ""; openSwitchSessionModal(); setTimeout(function () { var su = document.getElementById("sw-user"), sp = document.getElementById("sw-pass"); if (su) su.value = un; if (sp) sp.focus(); }, 30); return; }
+    if (act === "edit-cashier-perms") { openCashierPermsModal(el.getAttribute("data-id")); return; }
+    if (act === "user-del") {
       if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
-      var id = btn.getAttribute("data-id");
-      if (id === state.primaryAdminId) { toast("No puedes eliminar al Administrador principal", "warn"); return; }
-      var u = state.users.find(function (x) { return x.id === id; }); if (!u) return;
-      askConfirm("Eliminar usuario", "Eliminar a " + u.name + " (@" + u.username + ")?", function () {
-        state.users = state.users.filter(function (x) { return x.id !== id; });
-        if (activeUserId === id) { activeUserId = state.primaryAdminId || (state.users[0] && state.users[0].id) || ""; sessionUnlocked = false; }
-        logAudit("Usuario eliminado", "@" + u.username); saveState(); renderSettings(); toast("Usuario eliminado");
-      });
-    },
-    "export-json": function () { exportJSON("gestorpro-v9"); },
-    "import-json-trigger": function () { document.getElementById("import-json-input").click(); },
-    "csv-sales": function () { exportCSV("sales"); },
-    "csv-inv": function () { exportCSV("inv"); },
-    "rep-clear": function () { reportFrom = ""; reportTo = ""; if (route === "reports") renderReports(); else renderDashboard(); },
-    "open-scanner": function (btn) { openScannerModal(btn.getAttribute("data-target") || "pos"); },
-    "reopen-product-modal": function () { openProductModal(prodDraft ? prodDraft.id : "", true); },
-    "close-modal": closeModal,
-    "confirm-ok": function () { var fn = confirmFn; closeModal(); if (fn) fn(); },
-    "undo-last": function () {
-      if (!lastUndo) return;
-      var u = lastUndo; lastUndo = null;
-      if (u.kind === "cart-del") { cart.splice(u.index, 0, u.item); posPaymentsInit = false; renderCart(); toast("Ítem restaurado"); }
-      else if (u.kind === "cart-clear") { cart = u.items; posPaymentsInit = false; renderCart(); toast("Carrito restaurado"); }
-    },
-    "pos-q-clear": function () { posSearch = ""; renderPOS(); },
-    "pos-tab": function (btn) { posTab = btn.getAttribute("data-tab") || "search"; renderPOS(); },
-    "pos-tab-clear": function () { posTab = "search"; renderPOS(); },
-    "cart-add": function (btn) {
-      var pid = btn.getAttribute("data-id");
-      var p = state.products.find(function (x) { return x.id === pid; });
-      var szEl = document.getElementById("pos-sz-" + pid);
-      var sz = szEl ? szEl.value : "";
-      addCartItem(pid, p && prodType(p) === "weight" ? 0.5 : 1, sz);
-    },
-    "cart-inc": function (btn) { var i = Number(btn.getAttribute("data-idx")), it = cart[i]; if (it) addCartItem(it.productId, it.saleType === "weight" ? 0.25 : 1, it.size); },
-    "cart-dec": function (btn) { var i = Number(btn.getAttribute("data-idx")), it = cart[i]; if (!it) return; var step = it.saleType === "weight" ? 0.25 : 1; it.qty = round3(it.qty - step); if (it.qty <= 0) cart.splice(i, 1); posPaymentsInit = false; renderCart(); },
-    "cart-del": function (btn) { var i = Number(btn.getAttribute("data-idx")), removed = cart.splice(i, 1)[0]; if (removed) { posPaymentsInit = false; renderCart(); toast("Eliminado", "warn", { kind: "cart-del", index: i, item: removed }); } },
-    "cart-disc": function (btn) { if (!hasPerm("canDiscount")) { toast("Sin permiso para aplicar descuentos", "warn"); return; } openCartDiscountModal(Number(btn.getAttribute("data-idx"))); },
-    "cart-clear": function () { if (!cart.length) return; var prev = cart.slice(); cart = []; posCouponCode = ""; posPayments = []; posPaymentsInit = false; renderCart(); toast("Carrito vaciado", "warn", { kind: "cart-clear", items: prev }); },
-    "apply-coupon": function () { var inp = document.getElementById("pos-coupon"); posCouponCode = inp ? inp.value.trim().toUpperCase() : ""; posPaymentsInit = false; renderCart(); toast(findCoupon() ? "Cupón aplicado" : "Cupón no válido", findCoupon() ? "ok" : "warn"); },
-    "split-add": function () {
-      var t = calcCart(), totalCur = fromBase(t.total, posCur);
-      var sum = calcSplitSummary(totalCur);
-      var nextMethod = state.paymentMethods.filter(function (m) { return m !== "Crédito"; })[0] || "Efectivo";
-      posPayments.push({ method: nextMethod, amount: sum.faltante });
-      renderCart();
-    },
-    "split-fill-rest": function () {
-      var t = calcCart(), totalCur = fromBase(t.total, posCur);
-      var sum = calcSplitSummary(totalCur);
-      if (!posPayments.length) ensureSplitPayments(totalCur);
-      var last = posPayments[posPayments.length - 1];
-      last.amount = Number((num(last.amount, 0) + sum.faltante).toFixed(getCur(posCur).decimals));
-      renderCart();
-    },
-    "split-credit-rest": function () {
-      if (!hasPerm("canCredit")) { toast("Sin permiso para vender a crédito", "warn"); return; }
-      if (!posClientId) { toast("Selecciona un cliente para enviar faltante a Crédito", "warn"); return; }
-      var t = calcCart(), totalCur = fromBase(t.total, posCur);
-      var sum = calcSplitSummary(totalCur);
-      if (sum.faltante <= 0.005) { toast("No hay faltante por enviar a crédito", "warn"); return; }
-      posPayments.push({ method: "Crédito", amount: sum.faltante });
-      renderCart();
-    },
-    "park-sale": function () {
-      if (!hasPerm("canParkSale")) { toast("Sin permiso para poner compras en espera", "warn"); return; }
-      if (!cart.length) { toast("Agrega productos antes de poner en espera", "warn"); return; }
-      var t = calcCart();
-      var cli = findClientById(posClientId);
-      state.parkedSales.unshift({
-        id: "ESP-" + (101 + state.parkedSales.length),
-        date: new Date().toISOString(),
-        clientId: cli ? cli.id : "",
-        clientName: cli ? cli.name : "Cliente General",
-        clientCedula: cli ? cli.cedula : "",
-        items: JSON.parse(JSON.stringify(cart)),
-        couponCode: posCouponCode,
-        taxOn: posTaxOn,
-        totalBase: t.total
-      });
-      cart = []; posCouponCode = ""; posPayments = []; posPaymentsInit = false;
-      logAudit("Compra en espera", cli ? cli.name : "Cliente General");
-      saveState(); renderPOS(); toast("Compra puesta en espera");
-    },
-    "park-resume": function (btn) {
+      var uid = el.getAttribute("data-id");
+      if (uid === state.primaryAdminId) { toast("No puedes eliminar al Administrador Principal", "error"); return; }
+      askConfirm("Eliminar usuario", "¿Eliminar esta cuenta?", function () { state.users = state.users.filter(function (x) { return x.id !== uid; }); logAudit("Usuario eliminado", uid); saveState(); renderSettings(); toast("Usuario eliminado"); });
+      return;
+    }
+    if (act === "rep-clear") { reportFrom = ""; reportTo = ""; if (route === "reports") renderReports(); else renderDashboard(); return; }
+    if (act === "pos-q-clear") { posSearch = ""; renderPOS(); return; }
+    if (act === "pos-tab") { posTab = el.getAttribute("data-tab"); renderPOS(); return; }
+    if (act === "pos-tab-clear") { posTab = "search"; renderPOS(); return; }
+    if (act === "cart-add") { var pid = el.getAttribute("data-id"); var szEl = document.getElementById("pos-sz-" + pid); addCartItem(pid, 1, szEl ? szEl.value : ""); return; }
+    if (act === "cart-inc") { var it = cart[Number(el.getAttribute("data-idx"))]; if (it) addCartItem(it.productId, it.saleType === "weight" ? 0.25 : 1, it.size); return; }
+    if (act === "cart-dec") { var idx = Number(el.getAttribute("data-idx")), it2 = cart[idx]; if (!it2) return; var step = it2.saleType === "weight" ? 0.25 : 1; it2.qty = round3(it2.qty - step); if (it2.qty <= 0) cart.splice(idx, 1); else it2.unitsDelta = it2.saleType === "weight" ? it2.qty : Math.round(it2.qty * (it2.packUnits || 1)); posPaymentsInit = false; renderCart(); return; }
+    if (act === "cart-del") { cart.splice(Number(el.getAttribute("data-idx")), 1); posPaymentsInit = false; renderCart(); return; }
+    if (act === "cart-disc") {
+      if (!hasPerm("canDiscount")) { toast("Sin permiso para aplicar descuentos", "warn"); return; }
+      openCartDiscountModal(Number(el.getAttribute("data-idx")));
+      return;
+    }
+    if (act === "cart-clear") { cart = []; posCouponCode = ""; posPayments = []; posPaymentsInit = false; renderCart(); return; }
+    if (act === "park-sale") { parkCurrentSale(); return; }
+    if (act === "park-resume") {
       if (!hasPerm("canParkSale")) { toast("Sin permiso para retomar compras en espera", "warn"); return; }
-      var id = btn.getAttribute("data-id");
-      var idx = state.parkedSales.findIndex(function (x) { return x.id === id; });
-      if (idx === -1) return;
-      var pk = state.parkedSales.splice(idx, 1)[0];
-      cart = JSON.parse(JSON.stringify(pk.items || []));
+      var pkId = el.getAttribute("data-id");
+      var pk = state.parkedSales.find(function (x) { return x.id === pkId; });
+      if (!pk) return;
+      cart = (pk.items || []).map(function (c) { return Object.assign({}, c); });
       posClientId = pk.clientId || "";
-      posCouponCode = pk.couponCode || "";
-      posTaxOn = Boolean(pk.taxOn);
-      posPayments = []; posPaymentsInit = false;
-      saveState(); renderPOS(); toast("Compra retomada");
-    },
-    "park-del": function (btn) {
-      if (!hasPerm("canParkSale")) { toast("Sin permiso para eliminar compras en espera", "warn"); return; }
-      var id = btn.getAttribute("data-id");
-      state.parkedSales = state.parkedSales.filter(function (x) { return x.id !== id; });
-      saveState(); renderParkedSalesBox(); syncChrome(); toast("Espera eliminada", "warn");
-    },
-    "save-quote": function () {
+      posPaymentsInit = false;
+      state.parkedSales = state.parkedSales.filter(function (x) { return x.id !== pkId; });
+      saveState(); renderPOS(); toast("Compra retomada en POS"); return;
+    }
+    if (act === "park-del") {
+      if (!hasPerm("canParkSale")) { toast("Sin permiso", "warn"); return; }
+      var pkId2 = el.getAttribute("data-id");
+      state.parkedSales = state.parkedSales.filter(function (x) { return x.id !== pkId2; });
+      saveState(); renderParkedSalesBox(); syncChrome(); return;
+    }
+    if (act === "split-add") {
+      var methods = mergePaymentMethods(state.paymentMethods);
+      var t = calcCart(), totalCur = Number(fromBase(t.total, posCur).toFixed(getCur(posCur).decimals));
+      var sum = calcSplitSummary(totalCur);
+      posPayments.push({ method: methods[0] || "Efectivo", amount: Math.max(0, sum.faltante) });
+      renderSplitPayments(totalCur); return;
+    }
+    if (act === "split-del") {
+      var idxS = Number(el.getAttribute("data-idx"));
+      posPayments.splice(idxS, 1);
+      var t2 = calcCart(), totalCur2 = Number(fromBase(t2.total, posCur).toFixed(getCur(posCur).decimals));
+      renderSplitPayments(totalCur2); return;
+    }
+    if (act === "split-fill-rest") {
+      var t3 = calcCart(), dec3 = getCur(posCur).decimals, totalCur3 = Number(fromBase(t3.total, posCur).toFixed(dec3));
+      var sum3 = calcSplitSummary(totalCur3);
+      if (sum3.faltante > 0.005) {
+        var lastNonCredit = null;
+        for (var i = posPayments.length - 1; i >= 0; i--) { if (posPayments[i].method !== "Crédito") { lastNonCredit = posPayments[i]; break; } }
+        if (lastNonCredit) lastNonCredit.amount = Number((num(lastNonCredit.amount, 0) + sum3.faltante).toFixed(dec3));
+        else posPayments.push({ method: "Efectivo", amount: sum3.faltante });
+      }
+      renderSplitPayments(totalCur3); return;
+    }
+    if (act === "split-credit-rest") {
+      if (!hasPerm("canCredit")) { toast("Sin permiso para vender a Crédito", "warn"); return; }
+      var t4 = calcCart(), dec4 = getCur(posCur).decimals, totalCur4 = Number(fromBase(t4.total, posCur).toFixed(dec4));
+      var sum4 = calcSplitSummary(totalCur4);
+      if (sum4.faltante > 0.005) {
+        var exCr = posPayments.find(function (r) { return r.method === "Crédito"; });
+        if (exCr) exCr.amount = Number((num(exCr.amount, 0) + sum4.faltante).toFixed(dec4));
+        else posPayments.push({ method: "Crédito", amount: sum4.faltante });
+      }
+      renderSplitPayments(totalCur4); return;
+    }
+    if (act === "apply-coupon") { var cp = document.getElementById("pos-coupon"); posCouponCode = cp ? cp.value.trim().toUpperCase() : ""; renderCart(); toast(findCoupon() ? "Cupón aplicado" : "Cupón no válido", findCoupon() ? "ok" : "warn"); return; }
+    if (act === "save-quote") {
       if (!cart.length) { toast("Carrito vacío", "warn"); return; }
       var t = calcCart(), cli = findClientById(posClientId);
-      var q = { id: "COT-" + (101 + state.quotes.length), date: new Date().toISOString(), clientId: cli ? cli.id : "", clientName: cli ? cli.name : "Cliente General", items: JSON.parse(JSON.stringify(cart)), totalBase: t.total };
-      state.quotes.unshift(q); logAudit("Cotización creada", q.id); saveState(); toast("Cotización guardada");
-    },
-    "quote-to-cart": function (btn) { var q = state.quotes.find(function (x) { return x.id === btn.getAttribute("data-id"); }); if (!q) return; cart = JSON.parse(JSON.stringify(q.items || [])); posClientId = q.clientId || ""; posPayments = []; posPaymentsInit = false; navigate("pos"); toast("Cotización cargada en POS"); },
-    "quote-del": function (btn) { state.quotes = state.quotes.filter(function (x) { return x.id !== btn.getAttribute("data-id"); }); saveState(); renderQuotes(); },
-    "checkout": function () {
-      if (!hasPerm("canCheckout")) { toast("Sin permiso para cobrar en POS", "warn"); return; }
-      if (!cart.length) { toast("Carrito vacío", "warn"); return; }
-      var t = calcCart(), totalCur = fromBase(t.total, posCur), sum = calcSplitSummary(totalCur);
-      var hasCredit = posPayments.some(function (pm) { return pm.method === "Crédito" && num(pm.amount, 0, 0) > 0.005; });
-      var cli = findClientById(posClientId);
-      if (hasCredit) {
-        if (!hasPerm("canCredit")) { toast("Sin permiso para vender a crédito", "warn"); return; }
-        if (!cli) { toast("Selecciona un cliente registrado para vender a crédito", "error"); return; }
-        var creditBase = toBase(sum.creditSum, posCur);
-        var currentDebt = clientDebtBase(cli.id);
-        var limit = num(cli.creditLimitBase, 0, 0);
-        if (limit > 0 && (currentDebt + creditBase) > limit + 0.005) {
-          toast("Supera el límite de crédito del cliente (" + fmtBase(limit) + ")", "error");
-          return;
-        }
-      }
-      if (sum.faltante > 0.005) { toast("Falta por cubrir " + fmtMoney(sum.faltante, posCur), "error"); return; }
-      var u = currentUser();
-      var cleanPayments = posPayments.filter(function (pm) { return num(pm.amount, 0, 0) > 0.005; }).map(function (pm) { return { method: pm.method, amountCur: num(pm.amount, 0, 0), currency: posCur }; });
-      var paidBase = roundBase(cleanPayments.filter(function (pm) { return pm.method !== "Crédito"; }).reduce(function (s, pm) { return s + toBase(pm.amountCur, pm.currency); }, 0));
-      var creditBaseAmt = roundBase(cleanPayments.filter(function (pm) { return pm.method === "Crédito"; }).reduce(function (s, pm) { return s + toBase(pm.amountCur, pm.currency); }, 0));
-      var balanceAppliedBase = 0;
-      if (cli && num(cli.creditBalanceBase, 0) > 0.005) {
-        var needed = Math.max(0, roundBase(t.total - paidBase - creditBaseAmt));
-        balanceAppliedBase = Math.min(num(cli.creditBalanceBase, 0), needed);
-        if (balanceAppliedBase > 0) {
-          cli.creditBalanceBase = roundBase(num(cli.creditBalanceBase, 0) - balanceAppliedBase);
-          paidBase = roundBase(paidBase + balanceAppliedBase);
-          cleanPayments.push({ method: "Saldo Digital", amountCur: fromBase(balanceAppliedBase, posCur), currency: posCur });
-        }
-      }
-      var status = creditBaseAmt > 0.005 ? (paidBase > 0.005 ? "Abonada" : "Crédito") : "Completada";
-      var sale = {
-        id: "FAC-" + (1001 + state.sales.length), date: new Date().toISOString(),
-        clientId: cli ? cli.id : "", clientName: cli ? cli.name : "Cliente General", clientCedula: cli ? cli.cedula : "",
-        cashierName: u ? u.name : "Caja", items: JSON.parse(JSON.stringify(cart)),
-        payments: cleanPayments, abonos: [], returnedItems: [],
-        subtotalBase: t.sub, discountBase: t.disc, taxBase: t.tax, totalBase: t.total, paidBase: paidBase, status: status
-      };
-      cart.forEach(function (it) {
-        var prod = state.products.find(function (x) { return x.id === it.productId; });
-        if (!prod) return;
-        var delta = it.saleType === "weight" ? -round3(it.qty) : -Math.round(it.qty * packSize(prod));
-        applyStockDelta(prod.id, delta, "Venta", sale.id, sale.clientName);
+      state.quotes.unshift({ id: uid("COT"), date: new Date().toISOString(), clientName: cli ? cli.name : "Cliente General", totalBase: t.total, items: cart.slice() });
+      saveState(); toast("Cotización guardada"); return;
+    }
+    if (act === "checkout") { completeCheckout(); return; }
+    if (act === "quote-to-cart") { var q = state.quotes.find(function (x) { return x.id === el.getAttribute("data-id"); }); if (q) { cart = (q.items || []).map(function (c) { return Object.assign({}, c); }); posPaymentsInit = false; navigate("pos"); } return; }
+    if (act === "quote-del") { state.quotes = state.quotes.filter(function (x) { return x.id !== el.getAttribute("data-id"); }); saveState(); renderQuotes(); return; }
+    if (act === "res-done") {
+      var r = state.reservations.find(function (x) { return x.id === el.getAttribute("data-id"); });
+      if (r) { r.status = "entregado"; (r.items || []).forEach(function (it) { applyStockDelta(it.productId, -itemUnitDelta(it), "Venta", r.id, "Reserva"); }); logAudit("Reserva entregada", r.id); saveState(); renderReservations(); }
+      return;
+    }
+    if (act === "res-del") { state.reservations = state.reservations.filter(function (x) { return x.id !== el.getAttribute("data-id"); }); saveState(); renderReservations(); return; }
+    if (act === "ret-pick-sale") { returnsSelectedSaleId = el.getAttribute("data-id") || ""; var refInp = document.getElementById("ret-sale-ref"); if (refInp) refInp.value = returnsSelectedSaleId; renderReturnsMatches(); return; }
+    if (act === "sale-receipt") { var s = state.sales.find(function (x) { return x.id === el.getAttribute("data-id"); }); if (s) openReceipt(s); return; }
+    if (act === "partial-return-modal") { openPartialReturnModal(el.getAttribute("data-id")); return; }
+    if (act === "share-whatsapp") { var sWa = state.sales.find(function (x) { return x.id === el.getAttribute("data-id"); }); if (sWa) window.open("https://wa.me/?text=" + encodeURIComponent(buildWhatsAppReceipt(sWa)), "_blank", "noopener"); return; }
+    if (act === "sale-void") {
+      if (!hasPerm("canVoid")) { toast("Sin permiso para anular facturas", "warn"); return; }
+      var sid = el.getAttribute("data-id");
+      askConfirm("Anular factura", "¿Anular " + sid + " y reintegrar stock?", function () {
+        var s = state.sales.find(function (x) { return x.id === sid; });
+        if (!s || s.status === "Anulada") return;
+        s.status = "Anulada";
+        (s.items || []).forEach(function (it) { applyStockDelta(it.productId, itemUnitDelta(it), "Anulación", sid, "Factura anulada"); });
+        logAudit("Anulación", sid); saveState(); renderSales(); renderCredit(); toast("Factura anulada");
       });
-      state.sales.unshift(sale);
-      state.backupMeta.salesSinceExport = num(state.backupMeta.salesSinceExport, 0, 0) + 1;
-      cart = []; posCouponCode = ""; posPayments = []; posPaymentsInit = false;
-      logAudit("Venta", sale.id + " · " + fmtBase(sale.totalBase) + " · " + status);
-      saveState(); renderPOS(); openReceipt(sale); toast("Venta registrada");
-    },
-    "credit-abono-modal": function (btn) { if (!hasPerm("canCredit")) { toast("Sin permiso para gestionar créditos", "warn"); return; } openCreditAbonoModal(btn.getAttribute("data-id")); },
-    "credit-history": function (btn) { openCreditHistoryModal(btn.getAttribute("data-id")); },
-    "credit-liquidar": function (btn) {
+      return;
+    }
+    if (act === "credit-history") { openCreditHistoryModal(el.getAttribute("data-id")); return; }
+    if (act === "credit-abono-modal") {
       if (!hasPerm("canCredit")) { toast("Sin permiso para gestionar créditos", "warn"); return; }
-      var s = state.sales.find(function (x) { return x.id === btn.getAttribute("data-id"); }); if (!s) return;
-      var debt = saleDebtBase(s); if (debt <= 0.005) return;
+      openCreditAbonoModal(el.getAttribute("data-id"));
+      return;
+    }
+    if (act === "credit-liquidar") {
+      if (!hasPerm("canCredit")) { toast("Sin permiso para liquidar créditos", "warn"); return; }
+      var s = state.sales.find(function (x) { return x.id === el.getAttribute("data-id"); });
+      if (!s) return;
+      var debt = saleDebtBase(s);
+      if (debt <= 0.005) return;
       var u = currentUser();
       s.abonos = s.abonos || [];
-      s.abonos.push({ date: new Date().toISOString(), amountBase: debt, method: "Liquidación", user: u ? u.username : "sistema" });
-      s.paidBase = roundBase(num(s.paidBase, 0) + debt); s.status = "Completada";
-      logAudit("Liquidar crédito", s.id + " · " + fmtBase(debt)); saveState();
-      if (route === "credit") renderCredit(); else renderSalesRows();
-      toast("Deuda liquidada");
-    },
-    "partial-return-modal": function (btn) {
-      var saleId = btn.getAttribute("data-id");
-      if (!hasPerm("canReturn")) {
-        requireAdminAuth("Autoriza devolución parcial para " + saleId, function () { openPartialReturnModal(saleId); });
+      s.abonos.push({ id: uid("ab"), date: new Date().toISOString(), amountBase: debt, method: "Efectivo", user: u ? u.username : "sistema" });
+      s.paidBase = roundBase(num(s.paidBase, 0) + debt);
+      s.status = "Completada";
+      logAudit("Liquidar crédito", s.id + " · " + fmtBase(debt));
+      saveState(); if (route === "credit") renderCredit(); else renderSales(); toast("Crédito liquidado");
+      return;
+    }
+    if (act === "inv-q-clear") { invSearch = ""; invLimit = PAGE_STEP; renderInventory(); return; }
+    if (act === "inv-more") { invLimit += PAGE_STEP; renderInventoryRows(); return; }
+    if (act === "sales-more") { salesLimit += PAGE_STEP; renderSalesRows(); return; }
+    if (act === "product-new") { openProductModal(""); return; }
+    if (act === "product-edit") { openProductModal(el.getAttribute("data-id")); return; }
+    if (act === "prod-fav") { var pFav = state.products.find(function (x) { return x.id === el.getAttribute("data-id"); }); if (pFav) { pFav.favorite = !pFav.favorite; saveState(); renderInventoryRows(); } return; }
+    if (act === "clear-prod-photo") {
+      captureProductFormDraft();
+      if (prodDraft) prodDraft.photo = "";
+      prodPhotoCleared = true;
+      var fi = document.getElementById("prod-photo-file"); if (fi) fi.value = "";
+      openProductModal(prodDraft && prodDraft.id ? prodDraft.id : "", true);
+      return;
+    }
+    if (act === "product-del") {
+      if (!hasPerm("canDeleteProduct")) { toast("Sin permiso para eliminar productos", "warn"); return; }
+      var pid = el.getAttribute("data-id");
+      askConfirm("Eliminar producto", "¿Eliminar este producto?", function () {
+        var idx = state.products.findIndex(function (x) { return x.id === pid; }); if (idx === -1) return;
+        var removed = state.products.splice(idx, 1)[0];
+        logAudit("Eliminar producto", removed.sku); saveState(); renderInventoryRows();
+        toast("Producto eliminado", "warn", { type: "product", item: removed, index: idx });
+      });
+      return;
+    }
+    if (act === "view-payable-photo") { openPayablePhotoModal(el.getAttribute("data-id")); return; }
+    if (act === "clear-payable-photo") {
+      payableDraftPhoto = "";
+      var pfi = document.getElementById("payable-photo-file"); if (pfi) pfi.value = "";
+      var prev = document.getElementById("payable-photo-preview");
+      if (prev) prev.innerHTML = '<span>Sin foto adjunta (opcional, se comprime automáticamente)</span>';
+      return;
+    }
+    if (act === "pay-payable") {
+      if (!hasPerm("canPayables")) { toast("Sin permiso para gestionar CxP", "warn"); return; }
+      openPayablePaymentModal(el.getAttribute("data-id"));
+      return;
+    }
+    if (act === "client-del") {
+      if (!hasPerm("canManageClients")) { toast("Sin permiso", "warn"); return; }
+      var cid = el.getAttribute("data-id");
+      state.clients = state.clients.filter(function (x) { return x.id !== cid; }); saveState(); renderClients(); return;
+    }
+    if (act === "supplier-del") {
+      if (!hasPerm("canManageSuppliers")) { toast("Sin permiso", "warn"); return; }
+      var spid = el.getAttribute("data-id");
+      state.suppliers = state.suppliers.filter(function (x) { return x.id !== spid; }); saveState(); renderSuppliers(); return;
+    }
+    if (act === "snap-now") { createSnapshot("Manual"); saveState(); renderSettings(); toast("Snapshot guardado"); return; }
+    if (act === "snap-restore") {
+      var sn = state.snapshots.find(function (x) { return x.id === el.getAttribute("data-id"); });
+      if (!sn) return;
+      askConfirm("Restaurar snapshot", "¿Restaurar el estado del " + fmtDate(sn.ts) + "?", function () {
+        var restored = normalizeState(sn.data);
+        restored.snapshots = state.snapshots;
+        state = restored;
+        activeUserId = state.primaryAdminId || (state.users[0] ? state.users[0].id : "");
+        sessionUnlocked = !hasUsersConfigured();
+        saveState(); navigate("dashboard"); toast("Snapshot restaurado");
+      });
+      return;
+    }
+    if (act === "print-receipt") { window.print(); return; }
+    if (act === "undo-last" && lastUndo) {
+      var u = lastUndo; lastUndo = null;
+      if (u.type === "product") { state.products.splice(Math.min(u.index, state.products.length), 0, u.item); saveState(); if (route === "inventory") renderInventoryRows(); toast("Producto restaurado"); }
+    }
+  }
+
+  function handleSubmit(form, e) {
+    var kind = form.getAttribute("data-form"); if (!kind) return;
+    e.preventDefault();
+    if (kind === "manual-scan") { var mi = document.getElementById("scan-manual-input"); if (mi && mi.value.trim()) handleBarcodeValue(mi.value.trim()); return; }
+    if (kind === "super-auth") {
+      var su = form.username.value.trim().toLowerCase(), sp = form.password.value;
+      if (!license.superHash) {
+        var salt = makeSalt();
+        runAsyncForm("super-auth", form, function () {
+          return hashPassword(sp, salt).then(function (h) {
+            license.superUser = su || "superadmin"; license.superSalt = salt; license.superHash = h;
+            saveLicense(); openSuperPanelModal(); toast("Súper Usuario configurado");
+          });
+        });
         return;
       }
-      openPartialReturnModal(saleId);
-    },
-    "sale-receipt": function (btn) { var s = state.sales.find(function (x) { return x.id === btn.getAttribute("data-id"); }); if (s) openReceipt(s); },
-    "share-whatsapp": function (btn) { var s = state.sales.find(function (x) { return x.id === btn.getAttribute("data-id"); }); if (!s) return; var txt = buildWhatsAppReceipt(s); copyText(txt, "Factura WhatsApp"); window.open("https://wa.me/?text=" + encodeURIComponent(txt), "_blank", "noopener"); },
-    "print-receipt": function () { window.print(); },
-    "sale-void": function (btn) {
-      var id = btn.getAttribute("data-id");
-      var runVoid = function () {
-        var s = state.sales.find(function (x) { return x.id === id; }); if (!s || s.status === "Anulada") return;
-        askConfirm("Anular factura", "Anular " + s.id + " y devolver stock?", function () {
-          createSnapshot("Antes de anular " + s.id);
-          (s.items || []).forEach(function (it) {
-            var prod = state.products.find(function (x) { return x.id === it.productId; });
-            if (!prod) return;
-            var delta = it.saleType === "weight" ? round3(it.qty) : Math.round(it.qty * packSize(prod));
-            applyStockDelta(prod.id, delta, "Anulación", s.id, "Factura anulada");
-          });
-          s.status = "Anulada"; logAudit("Anular venta", s.id); saveState(); renderSalesRows(); toast("Factura anulada", "warn");
-        });
-      };
-      if (!hasPerm("canVoid")) { requireAdminAuth("Autoriza anulación de " + id, runVoid); return; }
-      runVoid();
-    },
-    "product-new": function () { openProductModal(""); },
-    "product-edit": function (btn) { openProductModal(btn.getAttribute("data-id")); },
-    "clear-prod-photo": function () { if (prodDraft) prodDraft.photo = ""; prodPhotoCleared = true; openProductModal(prodDraft ? prodDraft.id : "", true); },
-    "prod-fav": function (btn) { var p = state.products.find(function (x) { return x.id === btn.getAttribute("data-id"); }); if (!p) return; p.favorite = !p.favorite; saveState(); renderInventoryRows(); },
-    "product-del": function (btn) {
-      if (!hasPerm("canDeleteProduct")) { toast("Sin permiso para eliminar productos", "warn"); return; }
-      var id = btn.getAttribute("data-id"), p = state.products.find(function (x) { return x.id === id; }); if (!p) return;
-      askConfirm("Eliminar producto", "Eliminar " + p.name + "?", function () { state.products = state.products.filter(function (x) { return x.id !== id; }); logAudit("Eliminar producto", p.name); saveState(); renderInventoryRows(); toast("Eliminado", "warn"); });
-    },
-    "inv-more": function () { invLimit += PAGE_STEP; renderInventoryRows(); },
-    "inv-q-clear": function () { invSearch = ""; invLimit = PAGE_STEP; renderInventory(); },
-    "sales-more": function () { salesLimit += PAGE_STEP; renderSalesRows(); },
-    "res-done": function (btn) { var r = state.reservations.find(function (x) { return x.id === btn.getAttribute("data-id"); }); if (!r) return; r.status = "entregado"; saveState(); renderReservations(); },
-    "res-del": function (btn) { state.reservations = state.reservations.filter(function (x) { return x.id !== btn.getAttribute("data-id"); }); saveState(); renderReservations(); },
-    "ret-pick-sale": function (btn) { returnsSelectedSaleId = btn.getAttribute("data-id") || ""; renderReturns(); },
-    "view-payable-photo": function (btn) { openPayablePhotoModal(btn.getAttribute("data-id")); },
-    "clear-payable-photo": function () { payableDraftPhoto = ""; renderPayables(); },
-    "pay-payable": function (btn) {
-      if (!hasPerm("canPayables")) { toast("Sin permiso para gestionar CxP", "warn"); return; }
-      openPayablePaymentModal(btn.getAttribute("data-id"));
-    },
-    "client-del": function (btn) {
-      if (!hasPerm("canManageClients")) { toast("Sin permiso para eliminar clientes", "warn"); return; }
-      var id = btn.getAttribute("data-id");
-      if (clientDebtBase(id) > 0.005) { toast("No puedes eliminar un cliente con deuda pendiente", "error"); return; }
-      state.clients = state.clients.filter(function (x) { return x.id !== id; });
-      saveState(); renderClients();
-    },
-    "supplier-del": function (btn) { if (!hasPerm("canManageSuppliers")) { toast("Sin permiso para eliminar proveedores", "warn"); return; } state.suppliers = state.suppliers.filter(function (x) { return x.id !== btn.getAttribute("data-id"); }); saveState(); renderSuppliers(); },
-    "snap-now": function () { createSnapshot("Manual"); saveState(); renderSettings(); toast("Snapshot guardado"); },
-    "snap-restore": function (btn) {
-      var snap = state.snapshots.find(function (x) { return x.id === btn.getAttribute("data-id"); }); if (!snap) return;
-      askConfirm("Restaurar snapshot", "Restaurar estado del " + fmtDate(snap.ts) + "?", function () {
-        var keepUsers = state.users, keepPrimary = state.primaryAdminId, keepHash = state.recoveryCodeHash, keepSalt = state.recoveryCodeSalt;
-        state = normalizeState(snap.data);
-        state.users = keepUsers; state.primaryAdminId = keepPrimary; state.recoveryCodeHash = keepHash; state.recoveryCodeSalt = keepSalt;
-        logAudit("Restaurar snapshot", snap.id); saveState(); navigate("dashboard"); toast("Snapshot restaurado");
-      });
-    }
-  };
-
-  var FORMS = {
-    "unlock": function (f) {
-      var err = document.getElementById("lock-err"), uname = f.username.value.trim().toLowerCase(), pass = f.password.value;
-      var u = state.users.find(function (x) { return x.username === uname; });
-      if (!u || !u.active) { if (err) err.textContent = "Usuario no encontrado o inactivo."; return; }
-      runAsyncForm("unlock", f, function () {
-        return verifyPassword(pass, u).then(function (ok) {
-          if (!ok) { if (err) err.textContent = "Contraseña incorrecta."; return; }
-          activeUserId = u.id; sessionUnlocked = true; lastActivity = Date.now();
-          logAudit("Login", "@" + u.username); saveState();
-          if (!canAccessRoute(route)) navigate(canAccessRoute("pos") ? "pos" : "dashboard");
-          else syncLockScreen();
-          toast("Bienvenido, " + u.name);
-        });
-      });
-    },
-    "setup-primary-admin": function (f) {
-      var name = f.name.value.trim(), uname = f.username.value.trim().toLowerCase(), pass = f.password.value;
-      if (state.users.some(function (x) { return x.username === uname; })) { toast("Usuario ya existe", "error"); return; }
-      var uSalt = makeSalt(), rCode = generateRecoveryCode(), rSalt = makeSalt();
-      runAsyncForm("setup-primary-admin", f, function () {
-        return Promise.all([hashPassword(pass, uSalt), hashSecret(rCode, rSalt)]).then(function (res) {
-          var adm = { id: uid("usr"), name: name, username: uname, role: "admin", active: true, passHash: res[0], salt: uSalt, isPrimaryAdmin: true, permissions: null };
-          state.users.push(adm); state.primaryAdminId = adm.id; state.recoveryCodeSalt = rSalt; state.recoveryCodeHash = res[1];
-          activeUserId = adm.id; sessionUnlocked = true; lastActivity = Date.now();
-          logAudit("Admin principal creado", "@" + uname); saveState(); closeModal();
-          openRecoveryCodeModal(rCode, "Código Maestro del Administrador", "Guarda este código fuera del sistema.");
-          if (route === "settings") renderSettings();
-        });
-      });
-    },
-    "switch-session": function (f) {
-      var err = document.getElementById("sw-err"), uname = f.username.value.trim().toLowerCase(), pass = f.password.value;
-      var u = state.users.find(function (x) { return x.username === uname && x.active; });
-      if (!u) { if (err) err.textContent = "Usuario no encontrado."; return; }
-      runAsyncForm("switch-session", f, function () {
-        return verifyPassword(pass, u).then(function (ok) {
-          if (!ok) { if (err) err.textContent = "Contraseña incorrecta."; return; }
-          activeUserId = u.id; sessionUnlocked = true; lastActivity = Date.now();
-          logAudit("Cambio de sesión", "@" + u.username); saveState(); closeModal();
-          if (!canAccessRoute(route)) navigate(canAccessRoute("pos") ? "pos" : "dashboard");
-          else syncChrome();
-          toast("Sesión activa: " + u.name);
-        });
-      });
-    },
-    "admin-auth": function (f) {
-      var err = document.getElementById("adm-auth-err");
-      var adm = state.users.find(function (x) { return x.id === f.adminId.value && x.active && x.role === "admin"; });
-      if (!adm) { if (err) err.textContent = "Administrador no válido."; return; }
-      runAsyncForm("admin-auth", f, function () {
-        return verifyPassword(f.password.value, adm).then(function (ok) {
-          if (!ok) { if (err) err.textContent = "Contraseña incorrecta."; return; }
-          var cb = adminAuthFn;
-          logAudit("Autorización Admin", "Aprobado por @" + adm.username);
-          saveState(); closeModal();
-          if (cb) cb(adm.username);
-        });
-      });
-    },
-    "recover-account": function (f) {
-      var err = document.getElementById("rec-err"), u = state.users.find(function (x) { return x.id === f.userId.value; });
-      if (!u) return;
-      runAsyncForm("recover-account", f, function () {
-        return verifyRecoveryCode(f.code.value).then(function (ok) {
-          if (!ok) { if (err) err.textContent = "Código maestro inválido."; return; }
-          var salt = makeSalt();
-          return hashPassword(f.newPassword.value, salt).then(function (h) {
-            u.salt = salt; u.passHash = h; u.active = true; activeUserId = u.id; sessionUnlocked = true;
-            logAudit("Recuperación de acceso", "@" + u.username); saveState(); closeModal(); syncChrome(); toast("Acceso recuperado");
-          });
-        });
-      });
-    },
-    "super-auth": function (f) {
-      var err = document.getElementById("super-err"), uname = f.username.value.trim().toLowerCase(), pass = f.password.value;
-      runAsyncForm("super-auth", f, function () {
-        if (!license.superHash) {
-          var salt = makeSalt();
-          return hashPassword(pass, salt).then(function (h) { license.superUser = uname; license.superSalt = salt; license.superHash = h; saveLicense(); openSuperPanelModal(); });
-        }
-        return hashPassword(pass, license.superSalt).then(function (h) {
-          if (uname !== String(license.superUser || "").toLowerCase() || h !== license.superHash) { if (err) err.textContent = "Credenciales de Súper Usuario inválidas."; return; }
+      runAsyncForm("super-auth", form, function () {
+        return hashPassword(sp, license.superSalt).then(function (h) {
+          if (su !== String(license.superUser || "").toLowerCase() || h !== license.superHash) { document.getElementById("super-err").textContent = "Credenciales de Súper Usuario inválidas."; return; }
           openSuperPanelModal();
         });
       });
-    },
-    "super-recover": function (f) {
-      var err = document.getElementById("super-rec-err");
-      runAsyncForm("super-recover", f, function () {
-        return verifyGitHubSuperKey(f.remoteBaseUrl.value, f.ghKey.value).then(function (res) {
-          if (!res.ok) { if (err) err.textContent = res.msg; return; }
+      return;
+    }
+    if (kind === "super-recover") {
+      runAsyncForm("super-recover", form, function () {
+        return verifyGitHubSuperKey(form.remoteBaseUrl.value, form.ghKey.value).then(function (res) {
+          if (!res.ok) { document.getElementById("super-rec-err").textContent = res.msg; return; }
           var salt = makeSalt();
-          return hashPassword(f.newPass.value, salt).then(function (h) {
-            license.remoteBaseUrl = f.remoteBaseUrl.value.trim(); license.superUser = f.newUser.value.trim().toLowerCase(); license.superSalt = salt; license.superHash = h; license.lockedManual = false; license.remoteReason = "";
-            saveLicense(); openSuperPanelModal(); toast("Súper Usuario restablecido");
+          return hashPassword(form.newPass.value, salt).then(function (h) {
+            license.remoteBaseUrl = form.remoteBaseUrl.value.trim().replace(/\/+$/, "");
+            license.superUser = form.newUser.value.trim().toLowerCase() || "superadmin";
+            license.superSalt = salt; license.superHash = h; license.lockedManual = false; license.remoteReason = ""; license.clockTampered = false;
+            saveLicense(); syncChrome(true); openSuperPanelModal(); toast("Súper Usuario restablecido");
           });
         });
       });
-    },
-    "super-license": function (f) {
-      var planKey = PLANS[f.plan.value] ? f.plan.value : "trial";
-      license.clientCode = f.clientCode.value.trim().toUpperCase(); license.clientToken = f.clientToken.value.trim(); license.remoteBaseUrl = f.remoteBaseUrl.value.trim();
-      license.plan = planKey;
-      license.expiresAt = planKey === "lifetime" ? "" : (f.expiresAt && f.expiresAt.value ? new Date(f.expiresAt.value).toISOString() : computePlanExpiration(planKey).toISOString());
-      license.graceDays = num(f.graceDays.value, 0, 0); license.maxOfflineHours = num(f.maxOfflineHours.value, 72, 1); license.lockedManual = Boolean(f.lockedManual.checked);
-      if (f.clearClock.checked) { license.clockTampered = false; license.lastSeenTs = Date.now(); }
-      if (!license.lockedManual && license.remoteReason && license.remoteReason.indexOf("Súper") !== -1) license.remoteReason = "";
-      saveLicense(); logAudit("Licencia actualizada", license.clientCode + " · " + planKey); saveState(); closeModal(); syncChrome(); toast("Licencia aplicada");
-    },
-    "super-create-user": function (f) {
-      var name = f.name.value.trim(), uname = f.username.value.trim().toLowerCase(), role = f.role.value === "admin" ? "admin" : "cashier", pass = f.password.value;
-      if (state.users.some(function (x) { return x.username === uname; })) { toast("Usuario ya existe", "error"); return; }
-      var salt = makeSalt();
-      var perms = role === "cashier" ? collectPermissionsFromForm(f, "super") : null;
-      runAsyncForm("super-create-user", f, function () {
-        return hashPassword(pass, salt).then(function (h) {
-          var isFirstAdmin = !state.primaryAdminId && role === "admin";
-          var u = { id: uid("usr"), name: name, username: uname, role: role, active: true, passHash: h, salt: salt, isPrimaryAdmin: isFirstAdmin, permissions: perms };
-          state.users.push(u);
-          if (isFirstAdmin) state.primaryAdminId = u.id;
-          if (!state.recoveryCodeHash) { var rc = generateRecoveryCode(), rs = makeSalt(); return hashSecret(rc, rs).then(function (rh) { state.recoveryCodeSalt = rs; state.recoveryCodeHash = rh; logAudit("Usuario creado por Súper", "@" + uname); saveState(); openRecoveryCodeModal(rc, "Código Maestro", "Guarda este código."); }); }
-          logAudit("Usuario creado por Súper", "@" + uname); saveState(); openSuperPanelModal(); toast("Usuario creado");
-        });
-      });
-    },
-    "factory-reset": function (f) {
-      var err = document.getElementById("rst-err");
-      if (f.confirmPhrase.value.trim() !== "BORRAR TODO") { if (err) err.textContent = "Escribe BORRAR TODO."; return; }
-      runAsyncForm("factory-reset", f, function () {
-        return verifyRecoveryCode(f.code.value).then(function (ok) {
-          if (!ok) { if (err) err.textContent = "Código maestro incorrecto."; return; }
-          var finish = function () { clearStorage(); state = emptyState(); activeUserId = ""; sessionUnlocked = false; closeModal(); navigate("dashboard"); syncChrome(); toast("Restablecido de fábrica", "warn"); };
-          if (f.autoBackup.checked) { exportJSON("respaldo-antes-reset"); setTimeout(finish, 300); } else finish();
-        });
-      });
-    },
-    "manual-scan": function (f) { handleBarcodeValue(f.querySelector("#scan-manual-input").value); },
-    "cart-discount": function (f) {
-      var idx = Number(f.idx.value), it = cart[idx]; if (!it) return;
-      var maxBase = it.priceBase * it.qty;
-      it.discountBase = Math.min(maxBase, toBase(num(f.discount.value, 0, 0), posCur));
-      posPaymentsInit = false; closeModal(); renderCart();
-    },
-    "client-modal": function (f) {
-      var name = f.name.value.trim(), cedula = f.cedula.value.trim();
-      var err = document.getElementById("cli-err");
-      if (!name || !cedula) { if (err) err.textContent = "Nombre y cédula son obligatorios."; return; }
-      var limitBase = toBase(num(f.creditLimit.value, 0, 0), f.creditLimitCur ? f.creditLimitCur.value : displayCur);
-      var c = { id: uid("c"), name: name, cedula: cedula, phone: f.phone.value.trim(), creditLimitBase: limitBase, creditDays: Math.max(0, parseInt(f.creditDays.value, 10) || 30), creditBalanceBase: 0 };
-      state.clients.unshift(c);
-      if (f.target.value === "reservations") resClientId = c.id;
-      else posClientId = c.id;
-      logAudit("Cliente creado", c.name + " (" + c.cedula + ")"); saveState(); closeModal();
-      if (route === "reservations") renderReservations(); else renderPOS();
-      toast("Cliente creado y seleccionado");
-    },
-    "product": function (f) {
-      if (!hasPerm("canEditProduct")) { toast("Sin permiso", "warn"); return; }
-      var id = prodDraft && prodDraft.id ? prodDraft.id : "", existing = id ? state.products.find(function (x) { return x.id === id; }) : null;
-      var st = (f.saleType.value === "weight" || f.saleType.value === "pack" || f.saleType.value === "sizes") ? f.saleType.value : "unit";
-      var packUnits = st === "pack" ? Math.max(1, parseInt(f.packUnits.value, 10) || 1) : 1;
-      var sizes = parseSizesList(f.sizes ? f.sizes.value : "");
-      var costBase = toBase(num(f.cost.value, 0, 0), f.costCur ? f.costCur.value : displayCur);
-      var priceBase = toBase(num(f.price.value, 0, 0), f.priceCur ? f.priceCur.value : displayCur);
-      var stockVal = num(f.stock.value, 0, 0);
-      var photoVal = prodPhotoCleared ? "" : ((prodDraft && prodDraft.photo) || (existing && existing.photo) || "");
-      var skuVal = f.sku.value.trim() || genSku(f.name.value);
-      if (existing) {
-        var oldCost = existing.cost, oldPrice = existing.price, oldStock = totalProductStock(existing);
-        var nextStock = st === "weight" ? round3(stockVal) : Math.max(0, Math.round(stockVal));
-        Object.assign(existing, { sku: skuVal, name: f.name.value.trim(), category: f.category.value, saleType: st, packUnits: packUnits, sizes: sizes, cost: costBase, price: priceBase, stock: nextStock, minStock: num(f.minStock.value, 5, 0), favorite: Boolean(f.favorite.checked), taxExempt: Boolean(f.taxExempt.checked), photo: photoVal });
-        if (oldCost !== costBase || oldPrice !== priceBase) state.priceHistory.unshift({ id: uid("ph"), ts: new Date().toISOString(), productId: existing.id, name: existing.name, oldCost: oldCost, newCost: costBase, oldPrice: oldPrice, newPrice: priceBase });
-        if (oldStock !== nextStock) logKardex(existing.id, existing.name, "Ajuste", round3(nextStock - oldStock), nextStock, "EDIT", "Edición", st === "weight");
-        logAudit("Editar producto", existing.name);
-      } else {
-        var initStock = st === "weight" ? round3(stockVal) : (st === "pack" ? Math.round(stockVal * packUnits) : Math.round(stockVal));
-        var p = { id: uid("p"), sku: skuVal, name: f.name.value.trim(), category: f.category.value, saleType: st, packUnits: packUnits, sizes: sizes, cost: costBase, price: priceBase, stock: initStock, minStock: num(f.minStock.value, 5, 0), favorite: Boolean(f.favorite.checked), taxExempt: Boolean(f.taxExempt.checked), photo: photoVal };
-        state.products.unshift(p);
-        if (initStock > 0) logKardex(p.id, p.name, "Alta", initStock, initStock, "ALT", "Inicial", st === "weight");
-        logAudit("Nuevo producto", p.name);
-      }
-      saveState(); closeModal(); if (route === "inventory") renderInventoryRows(); else if (route === "pos") renderPOSGrid(); toast("Producto guardado");
-    },
-    "purchase-create": function (f) {
-      if (!hasPerm("canPurchases")) { toast("Sin permiso para registrar compras", "warn"); return; }
-      var prod = state.products.find(function (x) { return x.id === f.productId.value; }); if (!prod) return;
-      var sup = state.suppliers.find(function (x) { return x.id === f.supplierId.value; });
-      var qty = num(f.qty.value, 0, 0.001), unitCostBase = toBase(num(f.unitCost.value, 0, 0), f.currency ? f.currency.value : displayCur);
-      var unitsAdded = prodType(prod) === "weight" ? round3(qty) : Math.round(qty * packSize(prod));
-      var oldStock = totalProductStock(prod), oldCost = num(prod.cost, 0, 0);
-      var totalBase = roundBase(unitCostBase * qty);
-      prod.cost = (oldStock + unitsAdded) > 0 ? roundBase(((oldStock * oldCost) + totalBase) / (oldStock + unitsAdded)) : unitCostBase;
-      applyStockDelta(prod.id, unitsAdded, "Compra PPP", "CMP", sup ? sup.name : "Proveedor");
-      var pu = { id: "CMP-" + (101 + state.purchases.length), date: new Date().toISOString(), supplierId: sup ? sup.id : "", supplierName: sup ? sup.name : "Proveedor general", productId: prod.id, productName: prod.name, qty: qty, totalBase: totalBase, createdPayable: Boolean(f.createPayable.checked) };
-      state.purchases.unshift(pu);
-      if (f.createPayable.checked) {
-        state.payables.unshift({ id: "CXP-" + (101 + state.payables.length), supplierId: sup ? sup.id : "", supplierName: sup ? sup.name : "Proveedor general", invoiceRef: pu.id, note: "Compra " + prod.name, dueDate: f.dueDate.value || "", amountBase: totalBase, paidBase: 0, abonos: [], paid: false, paidAt: "", paidMethod: "", paidBy: "", invoicePhoto: "" });
-      }
-      logAudit("Compra PPP", pu.id + " · " + prod.name); saveState(); renderPurchases(); toast("Compra registrada y PPP actualizado");
-    },
-    "reservation-create": function (f) {
-      var cli = findClientById(f.clientId.value);
-      var cliName = f.clientName.value.trim() || (cli ? cli.name : "Cliente");
-      var r = { id: "RES-" + (101 + state.reservations.length), date: new Date().toISOString(), clientId: cli ? cli.id : "", clientName: cliName, clientCedula: cli ? cli.cedula : "", note: f.note.value.trim(), status: "reservado", items: [] };
-      state.reservations.unshift(r); logAudit("Reserva creada", r.id); saveState(); renderReservations(); toast("Reserva creada");
-    },
-    "partial-return": commitPartialReturn,
-    "return-create": function (f) {
-      var runReturn = function () { commitGeneralReturn(f); };
-      if (!hasPerm("canReturn")) { requireAdminAuth("Autoriza cambio o devolución", runReturn); return; }
-      runReturn();
-    },
-    "expense-create": function (f) {
-      if (!hasPerm("canExpenses")) { toast("Sin permiso para registrar gastos", "warn"); return; }
-      var amt = toBase(num(f.amount.value, 0, 0), f.currency ? f.currency.value : displayCur);
-      state.expenses.unshift({ id: uid("exp"), date: new Date().toISOString(), note: f.note.value.trim(), amountBase: amt });
-      logAudit("Gasto", f.note.value.trim() + " · " + fmtBase(amt)); saveState(); renderExpenses(); toast("Gasto registrado");
-    },
-    "payable-create": function (f) {
-      if (!hasPerm("canPayables")) { toast("Sin permiso para crear cuentas por pagar", "warn"); return; }
-      var sup = state.suppliers.find(function (x) { return x.id === f.supplierId.value; });
-      var supName = (f.supplierManual && f.supplierManual.value.trim()) || (sup ? sup.name : "Proveedor");
-      var amt = toBase(num(f.amount.value, 0, 0), f.currency ? f.currency.value : displayCur);
-      var p = { id: "CXP-" + (101 + state.payables.length), supplierId: sup ? sup.id : "", supplierName: supName, invoiceRef: f.invoiceRef ? f.invoiceRef.value.trim() : "", note: f.note ? f.note.value.trim() : "", dueDate: f.dueDate.value, amountBase: amt, paidBase: 0, abonos: [], paid: false, paidAt: "", paidMethod: "", paidBy: "", invoicePhoto: payableDraftPhoto || "" };
-      state.payables.unshift(p); payableDraftPhoto = "";
-      logAudit("CxP creada", p.id + " · " + supName + " · " + fmtBase(amt)); saveState(); renderPayables(); toast("Cuenta por pagar agregada");
-    },
-    "payable-pay": function (f) {
-      if (!hasPerm("canPayables")) { toast("Sin permiso para pagar CxP", "warn"); return; }
-      var p = state.payables.find(function (x) { return x.id === f.payableId.value; }); if (!p) return;
-      var debt = payableDebtBase(p);
-      var payBase = toBase(num(f.amount.value, 0, 0), f.currency ? f.currency.value : displayCur);
-      if (payBase <= 0) { toast("Ingresa un monto válido", "warn"); return; }
-      var actual = Math.min(debt, payBase);
-      var u = currentUser();
-      p.abonos = p.abonos || [];
-      p.abonos.push({ date: new Date().toISOString(), amountBase: actual, method: f.method.value, user: u ? u.username : "sistema" });
-      p.paidBase = roundBase(num(p.paidBase, 0) + actual);
-      p.paidMethod = f.method.value;
-      p.paidBy = u ? u.username : "sistema";
-      if ((p.amountBase - p.paidBase) <= 0.005) { p.paid = true; p.paidBase = p.amountBase; p.paidAt = new Date().toISOString(); }
-      logAudit("Abono CxP", p.id + " · " + fmtBase(actual) + " · " + f.method.value);
-      saveState(); closeModal(); renderPayables(); toast(p.paid ? "Cuenta por pagar liquidada" : "Abono registrado");
-    },
-    "cashclose-create": function (f) {
-      if (!hasPerm("canCashClose")) { toast("Sin permiso para hacer corte de caja", "warn"); return; }
-      var sys = filteredSales().reduce(function (a, s) { return a + num(s.totalBase, 0); }, 0), cnt = toBase(num(f.counted.value, 0, 0), f.currency ? f.currency.value : displayCur);
-      state.cashCloses.unshift({ id: uid("cc"), date: new Date().toISOString(), systemTotal: sys, countedTotal: cnt, diff: roundBase(cnt - sys) });
-      logAudit("Corte de caja", "Dif " + fmtBase(cnt - sys)); saveState(); renderCashClose(); toast("Corte guardado");
-    },
-    "client-create": function (f) {
-      if (!hasPerm("canManageClients")) { toast("Sin permiso", "warn"); return; }
-      var name = f.name.value.trim(), cedula = f.cedula.value.trim();
-      if (!name || !cedula) { toast("Nombre y cédula son obligatorios", "warn"); return; }
-      var limitBase = f.creditLimit ? toBase(num(f.creditLimit.value, 0, 0), f.creditLimitCur ? f.creditLimitCur.value : displayCur) : 0;
-      state.clients.unshift({ id: uid("c"), name: name, cedula: cedula, phone: f.phone.value.trim(), creditLimitBase: limitBase, creditDays: 30, creditBalanceBase: 0 });
-      logAudit("Cliente creado", name + " (" + cedula + ")"); saveState(); renderClients(); toast("Cliente agregado");
-    },
-    "supplier-create": function (f) { if (!hasPerm("canManageSuppliers")) { toast("Sin permiso", "warn"); return; } state.suppliers.unshift({ id: uid("s"), name: f.name.value.trim(), contact: f.contact.value.trim() }); saveState(); renderSuppliers(); toast("Proveedor agregado"); },
-    "user-create": function (f) {
-      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
-      var name = f.name.value.trim(), uname = f.username.value.trim().toLowerCase(), role = f.role.value === "admin" ? "admin" : "cashier", pass = f.password.value;
-      if (state.users.some(function (x) { return x.username === uname; })) { toast("Usuario ya existe", "error"); return; }
-      var salt = makeSalt();
-      var perms = role === "cashier" ? collectPermissionsFromForm(f, "newusr") : null;
-      runAsyncForm("user-create", f, function () {
-        return hashPassword(pass, salt).then(function (h) {
-          state.users.push({ id: uid("usr"), name: name, username: uname, role: role, active: true, passHash: h, salt: salt, isPrimaryAdmin: false, permissions: perms });
-          logAudit("Usuario creado", "@" + uname + " (" + role + ")"); saveState(); renderSettings(); toast("Usuario creado");
-        });
-      });
-    },
-    "cashier-perms": function (f) {
-      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
-      var u = state.users.find(function (x) { return x.id === f.userId.value; });
-      if (!u || u.role !== "cashier") return;
-      u.permissions = collectPermissionsFromForm(f, "editperm");
-      logAudit("Permisos actualizados", "@" + u.username); saveState(); closeModal(); renderSettings(); toast("Permisos guardados");
-    },
-    "settings": function (f) {
-      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
-      state.settings.businessName = f.businessName.value.trim() || "Mi Negocio";
-      state.settings.phone = f.phone.value.trim(); state.settings.address = f.address.value.trim();
-      state.settings.taxRate = num(f.taxRate.value, 16, 0);
-      state.autoLockMin = num(f.autoLockMin.value, 0, 0);
-      logAudit("Ajustes actualizados", state.settings.businessName); saveState(); renderSettings(); toast("Ajustes guardados");
-    },
-    "currency-add": function (f) {
-      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
-      var code = f.code.value.trim().toUpperCase(); if (!code) return;
-      var ex = state.currencies.find(function (c) { return c.code === code; });
-      if (ex) { ex.symbol = f.symbol.value.trim(); ex.rate = num(f.rate.value, 1, 0.0001); ex.active = true; }
-      else state.currencies.push({ code: code, symbol: f.symbol.value.trim() || code, rate: num(f.rate.value, 1, 0.0001), decimals: 2, active: true, isBase: false });
-      logAudit("Moneda", code); saveState(); renderSettings(); toast("Moneda guardada");
-    },
-    "coupon-add": function (f) {
-      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
-      var code = f.code.value.trim().toUpperCase(); if (!code) return;
-      var rawVal = num(f.value.value, 0, 0);
-      var val = f.type.value === "fixed" ? toBase(rawVal, f.currency ? f.currency.value : displayCur) : rawVal;
-      state.coupons.unshift({ code: code, type: f.type.value, value: val, active: true });
-      saveState(); renderSettings(); toast("Cupón agregado");
+      return;
     }
-  };
+    if (kind === "super-license") {
+      var pKey = form.plan.value;
+      if (form.clientCode) license.clientCode = form.clientCode.value.trim().toUpperCase();
+      if (form.clientToken) license.clientToken = form.clientToken.value.trim();
+      license.remoteBaseUrl = form.remoteBaseUrl.value.trim().replace(/\/+$/, "");
+      license.plan = PLANS[pKey] ? pKey : "trial";
+      license.expiresAt = pKey === "lifetime" ? "" : (form.expiresAt && form.expiresAt.value ? new Date(form.expiresAt.value).toISOString() : "");
+      license.graceDays = num(form.graceDays.value, 0, 0);
+      license.maxOfflineHours = num(form.maxOfflineHours.value, 72, 1);
+      license.lockedManual = Boolean(form.lockedManual.checked);
+      if (form.clearClock.checked) license.clockTampered = false;
+      if (!license.lockedManual) license.remoteReason = "";
+      saveLicense(); logAudit("Licencia actualizada", license.plan + " · " + (license.clientCode || "sin-id"));
+      syncChrome(true); refreshSuperJsonPreview(); toast("Licencia aplicada"); return;
+    }
+    if (kind === "super-create-user") {
+      var un = form.username.value.trim().toLowerCase(), nm = form.name.value.trim(), rl = form.role.value === "admin" ? "admin" : "cashier", pw = form.password.value;
+      if (state.users.some(function (u) { return u.username === un; })) { toast("Ese usuario ya existe", "warn"); return; }
+      var salt = makeSalt();
+      var perms = rl === "cashier" ? collectPermissionsFromForm(form, "super") : null;
+      runAsyncForm("super-create-user", form, function () {
+        return hashPassword(pw, salt).then(function (h) {
+          var created = { id: uid("usr"), name: nm, username: un, role: rl, active: true, passHash: h, salt: salt, isPrimaryAdmin: !state.primaryAdminId, permissions: perms };
+          state.users.push(created);
+          if (!state.primaryAdminId && rl === "admin") state.primaryAdminId = created.id;
+          sessionUnlocked = true; activeUserId = created.id;
+          logAudit("Usuario creado por Súper", "@" + un + " (" + rl + ")");
+          saveState(); form.reset(); toggleSuperPermBox(); toast("Usuario creado");
+        });
+      });
+      return;
+    }
+    if (kind === "admin-auth") {
+      var adm = state.users.find(function (u) { return u.id === form.adminId.value && u.role === "admin"; });
+      var fn = adminAuthFn;
+      runAsyncForm("admin-auth", form, function () {
+        return verifyPassword(form.password.value, adm).then(function (ok) {
+          if (!ok) { document.getElementById("adm-auth-err").textContent = "Contraseña de Administrador incorrecta."; return; }
+          closeModal();
+          if (fn) fn(adm.username);
+        });
+      });
+      return;
+    }
+    if (kind === "setup-primary-admin") {
+      var salt = makeSalt(), code = generateRecoveryCode(), codeSalt = makeSalt(), un = form.username.value.trim().toLowerCase(), nm = form.name.value.trim();
+      runAsyncForm("setup-primary-admin", form, function () {
+        return Promise.all([hashPassword(form.password.value, salt), hashSecret(code, codeSalt)]).then(function (res) {
+          var adm = { id: uid("usr"), name: nm, username: un, role: "admin", active: true, passHash: res[0], salt: salt, isPrimaryAdmin: true, permissions: null };
+          state.users = [adm]; state.primaryAdminId = adm.id; state.recoveryCodeSalt = codeSalt; state.recoveryCodeHash = res[1];
+          activeUserId = adm.id; sessionUnlocked = true; lastActivity = Date.now();
+          logAudit("Admin principal creado", "@" + un); saveState(); openRecoveryCodeModal(code, "Código Maestro", "Guárdalo.");
+        });
+      });
+      return;
+    }
+    if (kind === "unlock") {
+      var un = form.username.value.trim().toLowerCase(), u = state.users.find(function (x) { return x.username === un && x.active; });
+      runAsyncForm("unlock", form, function () {
+        return verifyPassword(form.password.value, u).then(function (ok) {
+          if (!ok) { document.getElementById("lock-err").textContent = "Credenciales inválidas."; return; }
+          activeUserId = u.id; sessionUnlocked = true; lastActivity = Date.now();
+          logAudit("Login", "@" + u.username); saveState(); navigate(canAccessRoute(route) ? route : "dashboard");
+        });
+      });
+      return;
+    }
+    if (kind === "switch-session") {
+      var un = form.username.value.trim().toLowerCase(), u = state.users.find(function (x) { return x.username === un && x.active; });
+      runAsyncForm("switch-session", form, function () {
+        return verifyPassword(form.password.value, u).then(function (ok) {
+          if (!ok) { document.getElementById("sw-err").textContent = "Credenciales inválidas."; return; }
+          activeUserId = u.id; sessionUnlocked = true; lastActivity = Date.now();
+          logAudit("Cambio de sesión", "@" + u.username); saveState(); closeModal(); navigate(canAccessRoute(route) ? route : "dashboard"); toast("Sesión: " + u.name);
+        });
+      });
+      return;
+    }
+    if (kind === "recover-account") {
+      var code = form.code.value.trim().toUpperCase(), u = state.users.find(function (x) { return x.id === form.userId.value; }), salt = makeSalt();
+      runAsyncForm("recover-account", form, function () {
+        return verifyRecoveryCode(code).then(function (ok) {
+          if (!ok || !u) { document.getElementById("rec-err").textContent = "Código maestro inválido."; return; }
+          return hashPassword(form.newPassword.value, salt).then(function (h) {
+            u.salt = salt; u.passHash = h; u.active = true; activeUserId = u.id; sessionUnlocked = true;
+            logAudit("Recuperación", "@" + u.username); saveState(); closeModal(); navigate("dashboard"); toast("Clave restablecida");
+          });
+        });
+      });
+      return;
+    }
+    if (kind === "factory-reset") {
+      var code = form.code.value.trim().toUpperCase(), phrase = form.confirmPhrase.value.trim(), doBackup = Boolean(form.autoBackup.checked);
+      runAsyncForm("factory-reset", form, function () {
+        return verifyRecoveryCode(code).then(function (ok) {
+          if (!ok || phrase !== "BORRAR TODO") { document.getElementById("rst-err").textContent = "Código o frase incorrecta."; return; }
+          var finishReset = function () { clearStorage(); state = emptyState(); activeUserId = ""; sessionUnlocked = false; cart = []; closeModal(); syncChrome(); navigate("dashboard"); toast("Restablecido de fábrica", "warn"); };
+          if (doBackup) { exportJSON("respaldo-antes-reset"); setTimeout(finishReset, 350); } else finishReset();
+        });
+      });
+      return;
+    }
+    if (kind === "user-create") {
+      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
+      var un = form.username.value.trim().toLowerCase(), nm = form.name.value.trim(), rl = form.role.value === "admin" ? "admin" : "cashier", salt = makeSalt();
+      if (state.users.some(function (u) { return u.username === un; })) { toast("Usuario ya existe", "warn"); return; }
+      var perms = rl === "cashier" ? collectPermissionsFromForm(form, "newusr") : null;
+      runAsyncForm("user-create", form, function () {
+        return hashPassword(form.password.value, salt).then(function (h) {
+          state.users.push({ id: uid("usr"), name: nm, username: un, role: rl, active: true, passHash: h, salt: salt, isPrimaryAdmin: false, permissions: perms });
+          logAudit("Crear usuario", "@" + un); saveState(); renderSettings(); toast("Usuario creado");
+        });
+      });
+      return;
+    }
+    if (kind === "cashier-perms") {
+      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
+      var u = state.users.find(function (x) { return x.id === form.userId.value; });
+      if (!u || u.role !== "cashier") return;
+      u.permissions = collectPermissionsFromForm(form, "editperm");
+      logAudit("Permisos actualizados", "@" + u.username);
+      saveState(); closeModal(); renderSettings(); toast("Permisos guardados");
+      return;
+    }
+    if (kind === "settings") {
+      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
+      state.settings.businessName = form.businessName.value.trim() || "Mi Negocio";
+      state.settings.phone = form.phone.value.trim(); state.settings.address = form.address.value.trim();
+      state.settings.taxRate = num(form.taxRate.value, 16, 0);
+      state.autoLockMin = num(form.autoLockMin.value, 0, 0);
+      logAudit("Ajustes", "Actualizados"); saveState(); toast("Ajustes guardados"); return;
+    }
+    if (kind === "currency-add") {
+      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
+      var code = form.code.value.trim().toUpperCase(), sym = form.symbol.value.trim(), rate = num(form.rate.value, 1, 0.0001);
+      var ex = state.currencies.find(function (c) { return c.code === code; });
+      if (ex) { ex.symbol = sym; ex.rate = rate; ex.active = true; } else state.currencies.push({ code: code, symbol: sym, rate: rate, decimals: 2, active: true, isBase: false });
+      saveState(); renderSettings(); toast("Moneda guardada"); return;
+    }
+    if (kind === "coupon-add") {
+      if (!isAdmin()) { toast("Solo un Administrador", "warn"); return; }
+      var codeC = form.code.value.trim().toUpperCase(), typeC = form.type.value, rawVal = num(form.value.value, 0, 0), curC = form.currency ? form.currency.value : displayCur;
+      var valBase = typeC === "pct" ? rawVal : toBase(rawVal, curC);
+      state.coupons.push({ code: codeC, type: typeC, value: valBase, active: true });
+      saveState(); renderSettings(); toast("Cupón agregado"); return;
+    }
+    if (kind === "product") {
+      if (!hasPerm("canEditProduct")) { toast("Sin permiso", "warn"); return; }
+      var id = prodDraft && prodDraft.id ? prodDraft.id : "", sku = (form.sku.value.trim() || genSku(form.name.value)).toUpperCase();
+      var saleType = (form.saleType.value === "weight" || form.saleType.value === "pack" || form.saleType.value === "sizes") ? form.saleType.value : "unit";
+      var packUnits = saleType === "pack" ? Math.max(1, parseInt(form.packUnits ? form.packUnits.value : 1, 10) || 1) : 1;
+      var sizes = parseSizesList(form.sizes ? form.sizes.value : "");
+      var costBase = toBase(num(form.cost.value, 0, 0), form.costCur ? form.costCur.value : displayCur);
+      var priceBase = toBase(num(form.price.value, 0, 0), form.priceCur ? form.priceCur.value : displayCur);
+      var stockInput = num(form.stock.value, 0, 0);
+      var photoVal = prodPhotoCleared ? "" : (prodDraft && prodDraft.photo ? prodDraft.photo : "");
+      var favVal = Boolean(form.favorite && form.favorite.checked);
+      var taxExemptVal = Boolean(form.taxExempt && form.taxExempt.checked);
+      if (id) {
+        var p = state.products.find(function (x) { return x.id === id; }); if (!p) return;
+        var prevStock = totalProductStock(p);
+        var nextStock = saleType === "weight" ? round3(stockInput) : Math.max(0, Math.round(stockInput));
+        var delta = round3(nextStock - prevStock);
+        p.sku = sku; p.name = form.name.value.trim(); p.category = form.category.value;
+        p.saleType = saleType; p.packUnits = packUnits; p.sizes = sizes;
+        p.cost = costBase; p.price = priceBase; p.minStock = num(form.minStock.value, 5, 0);
+        p.favorite = favVal; p.taxExempt = taxExemptVal; p.photo = photoVal;
+        if (delta !== 0) applyStockDelta(p.id, delta, delta > 0 ? "Alta" : "Ajuste", "EDIT", "Ajuste desde inventario");
+        logAudit("Editar producto", sku);
+      } else {
+        var newId = uid("p");
+        var initialUnits = saleType === "weight" ? round3(stockInput) : (saleType === "pack" ? Math.round(stockInput * packUnits) : Math.round(stockInput));
+        state.products.unshift({ id: newId, sku: sku, name: form.name.value.trim(), category: form.category.value, location: "Vitrina", saleType: saleType, packUnits: packUnits, sizes: sizes, cost: costBase, price: priceBase, stock: 0, minStock: num(form.minStock.value, 5, 0), favorite: favVal, taxExempt: taxExemptVal, photo: photoVal });
+        if (initialUnits > 0) applyStockDelta(newId, initialUnits, "Alta", "NEW", "Stock inicial");
+        logAudit("Crear producto", sku);
+      }
+      saveState(); closeModal(); renderInventoryRows(); toast("Producto guardado"); return;
+    }
+    if (kind === "cart-discount") {
+      if (!hasPerm("canDiscount")) { toast("Sin permiso para descuentos", "warn"); return; }
+      var idx = Number(form.idx.value), it = cart[idx];
+      if (!it) return;
+      var discBase = toBase(num(form.discount.value, 0, 0), posCur);
+      var maxLine = it.priceBase * it.qty;
+      it.discountBase = Math.max(0, Math.min(maxLine, roundBase(discBase)));
+      posPaymentsInit = false;
+      closeModal(); renderCart(); toast("Descuento aplicado"); return;
+    }
+    if (kind === "client-create") {
+      if (!hasPerm("canManageClients")) { toast("Sin permiso", "warn"); return; }
+      var limBase = toBase(num(form.creditLimit ? form.creditLimit.value : 0, 0, 0), form.creditLimitCur ? form.creditLimitCur.value : displayCur);
+      state.clients.unshift({ id: uid("c"), name: form.name.value.trim(), cedula: form.cedula.value.trim(), phone: form.phone.value.trim(), creditLimitBase: limBase, creditDays: Math.max(0, parseInt(form.creditDays ? form.creditDays.value : 30, 10) || 30), creditBalanceBase: 0 });
+      saveState(); renderClients(); toast("Cliente agregado"); return;
+    }
+    if (kind === "client-modal") {
+      if (!hasPerm("canManageClients")) { toast("Sin permiso", "warn"); return; }
+      var nm = form.name.value.trim(), ced = form.cedula.value.trim();
+      if (!nm || !ced) { document.getElementById("cli-err").textContent = "Nombre y cédula son obligatorios."; return; }
+      var limBaseM = toBase(num(form.creditLimit ? form.creditLimit.value : 0, 0, 0), form.creditLimitCur ? form.creditLimitCur.value : displayCur);
+      var newCli = { id: uid("c"), name: nm, cedula: ced, phone: form.phone ? form.phone.value.trim() : "", creditLimitBase: limBaseM, creditDays: Math.max(0, parseInt(form.creditDays ? form.creditDays.value : 30, 10) || 30), creditBalanceBase: 0 };
+      state.clients.unshift(newCli);
+      saveState();
+      var target = form.target ? form.target.value : "pos";
+      closeModal();
+      if (target === "reservations") { resClientId = newCli.id; renderReservations(); }
+      else { posClientId = newCli.id; renderPOS(); }
+      toast("Cliente creado y seleccionado");
+      return;
+    }
+    if (kind === "supplier-create") {
+      if (!hasPerm("canManageSuppliers")) { toast("Sin permiso", "warn"); return; }
+      state.suppliers.unshift({ id: uid("s"), name: form.name.value.trim(), contact: form.contact.value.trim() }); saveState(); renderSuppliers(); toast("Proveedor agregado"); return;
+    }
+    if (kind === "purchase-create") {
+      if (!hasPerm("canPurchases")) { toast("Sin permiso para compras", "warn"); return; }
+      var p = state.products.find(function (x) { return x.id === form.productId.value; }); if (!p) return;
+      var sup = state.suppliers.find(function (x) { return x.id === form.supplierId.value; });
+      var qty = num(form.qty.value, 1, 0.001), costBase = toBase(num(form.unitCost.value, 0, 0), form.currency ? form.currency.value : displayCur);
+      var totalBase = roundBase(qty * costBase);
+      var prevStock = totalProductStock(p);
+      var delta = prodType(p) === "pack" ? Math.round(qty * packSize(p)) : (prodType(p) === "weight" ? round3(qty) : Math.round(qty));
+      p.cost = (prevStock + delta) > 0 ? roundBase(((prevStock * p.cost) + (delta * costBase)) / (prevStock + delta)) : costBase;
+      applyStockDelta(p.id, delta, "Compra PPP", "CMP", sup ? sup.name : "Proveedor");
+      var createPay = Boolean(form.createPayable && form.createPayable.checked);
+      var folio = uid("CMP");
+      state.purchases.unshift({ id: folio, date: new Date().toISOString(), supplierName: sup ? sup.name : "Proveedor general", productName: p.name, qty: qty, totalBase: totalBase, createdPayable: createPay });
+      if (createPay) {
+        state.payables.unshift({ id: uid("cxp"), supplierId: sup ? sup.id : "", supplierName: sup ? sup.name : "Proveedor general", invoiceRef: folio, note: "Compra " + p.name + " (" + qty + ")", dueDate: form.dueDate.value || "", amountBase: totalBase, paidBase: 0, abonos: [], paid: false, paidAt: "", paidMethod: "", paidBy: "", invoicePhoto: "" });
+      }
+      logAudit("Compra PPP", folio + " · " + fmtBase(totalBase));
+      saveState(); renderPurchases(); toast("Compra registrada"); return;
+    }
+    if (kind === "expense-create") {
+      if (!hasPerm("canExpenses")) { toast("Sin permiso para gastos", "warn"); return; }
+      state.expenses.unshift({ id: uid("g"), note: form.note.value.trim(), amountBase: toBase(num(form.amount.value, 0, 0), form.currency ? form.currency.value : displayCur) }); saveState(); renderExpenses(); toast("Gasto registrado"); return;
+    }
+    if (kind === "payable-create") {
+      if (!hasPerm("canPayables")) { toast("Sin permiso para CxP", "warn"); return; }
+      var sup = state.suppliers.find(function (x) { return x.id === form.supplierId.value; });
+      var supName = (form.supplierManual && form.supplierManual.value.trim()) || (sup ? sup.name : "Proveedor");
+      var amtBase = toBase(num(form.amount.value, 0, 0), form.currency ? form.currency.value : displayCur);
+      var cxpId = uid("cxp");
+      state.payables.unshift({ id: cxpId, supplierId: sup ? sup.id : "", supplierName: supName, invoiceRef: form.invoiceRef ? form.invoiceRef.value.trim() : "", note: form.note ? form.note.value.trim() : "", dueDate: form.dueDate.value, amountBase: amtBase, paidBase: 0, abonos: [], paid: false, paidAt: "", paidMethod: "", paidBy: "", invoicePhoto: payableDraftPhoto || "" });
+      payableDraftPhoto = "";
+      logAudit("Nueva CxP", cxpId + " · " + supName + " · " + fmtBase(amtBase));
+      saveState(); renderPayables(); toast("Cuenta por pagar registrada"); return;
+    }
+    if (kind === "payable-pay") {
+      if (!hasPerm("canPayables")) { toast("Sin permiso para CxP", "warn"); return; }
+      var pPay = state.payables.find(function (x) { return x.id === form.payableId.value; });
+      if (!pPay) return;
+      var debt = payableDebtBase(pPay);
+      var payBase = toBase(num(form.amount.value, 0, 0), form.currency ? form.currency.value : displayCur);
+      if (payBase <= 0.005) { toast("Ingresa un monto válido", "warn"); return; }
+      var actualPay = Math.min(debt, payBase);
+      var u = currentUser();
+      pPay.paidBase = roundBase(num(pPay.paidBase, 0) + actualPay);
+      pPay.abonos = pPay.abonos || [];
+      pPay.abonos.push({ id: uid("pab"), date: new Date().toISOString(), amountBase: actualPay, method: form.method.value, user: u ? u.username : "sistema" });
+      pPay.paidMethod = form.method.value;
+      pPay.paidBy = u ? u.username : "sistema";
+      if (payableDebtBase(pPay) <= 0.005) {
+        pPay.paidBase = pPay.amountBase;
+        pPay.paid = true;
+        pPay.paidAt = new Date().toISOString();
+      }
+      logAudit("Abono CxP", pPay.id + " · " + fmtBase(actualPay) + " · " + form.method.value);
+      saveState(); closeModal(); renderPayables(); toast(pPay.paid ? "Cuenta por pagar liquidada" : "Abono registrado");
+      return;
+    }
+    if (kind === "credit-abono") {
+      if (!hasPerm("canCredit")) { toast("Sin permiso para créditos", "warn"); return; }
+      var sCr = state.sales.find(function (x) { return x.id === form.saleId.value; });
+      if (!sCr) return;
+      var debtCr = saleDebtBase(sCr);
+      var abBase = toBase(num(form.amount.value, 0, 0), form.currency ? form.currency.value : displayCur);
+      if (abBase <= 0.005) { toast("Monto inválido", "warn"); return; }
+      var actualAb = Math.min(debtCr, abBase);
+      var excess = Math.max(0, roundBase(abBase - debtCr));
+      var u = currentUser();
+      sCr.abonos = sCr.abonos || [];
+      sCr.abonos.push({ id: uid("ab"), date: new Date().toISOString(), amountBase: actualAb, method: form.method.value, user: u ? u.username : "sistema" });
+      sCr.paidBase = roundBase(num(sCr.paidBase, 0) + actualAb);
+      if (saleDebtBase(sCr) <= 0.005) sCr.status = "Completada";
+      if (excess > 0.005 && sCr.clientId) {
+        var cli = findClientById(sCr.clientId);
+        if (cli) cli.creditBalanceBase = roundBase(num(cli.creditBalanceBase, 0) + excess);
+      }
+      logAudit("Abono crédito", sCr.id + " · " + fmtBase(actualAb));
+      saveState(); closeModal(); renderCredit(); toast("Abono registrado");
+      return;
+    }
+    if (kind === "partial-return") {
+      var finishPartial = function (authUser) {
+        commitPartialReturn(form);
+        if (authUser) logAudit("Autorización Admin Dev. Parcial", authUser);
+      };
+      if (hasPerm("canReturn")) finishPartial("");
+      else requireAdminAuth("Autoriza una devolución parcial con clave de Administrador.", finishPartial);
+      return;
+    }
+    if (kind === "reservation-create") {
+      var cli = findClientById(form.clientId ? form.clientId.value : "");
+      var cliName = (form.clientName && form.clientName.value.trim()) || (cli ? cli.name : "Cliente");
+      state.reservations.unshift({ id: uid("RES"), date: new Date().toISOString(), clientId: cli ? cli.id : "", clientName: cliName, clientCedula: cli ? (cli.cedula || "") : "", note: form.note.value.trim(), status: "reservado", items: cart.slice() });
+      saveState(); renderReservations(); toast("Reserva creada"); return;
+    }
+    if (kind === "return-create") {
+      var finishRet = function (authUser) {
+        var p = form.productId && form.productId.value ? state.products.find(function (x) { return x.id === form.productId.value; }) : null;
+        var qty = num(form.qty.value, 0, 0);
+        var amtBase = toBase(num(form.amount.value, 0, 0), form.currency ? form.currency.value : displayCur);
+        var folio = uid("DEV");
+        if (p && qty > 0) {
+          var delta = prodType(p) === "pack" ? Math.round(qty * packSize(p)) : (prodType(p) === "weight" ? round3(qty) : Math.round(qty));
+          applyStockDelta(p.id, delta, form.kind.value === "cambio" ? "Cambio" : "Devolución", folio, form.reason.value.trim());
+        }
+        state.returnsExchanges.unshift({ id: folio, date: new Date().toISOString(), kind: form.kind.value, saleRef: form.saleRef.value.trim(), productName: p ? p.name : "", reason: form.reason.value.trim(), amountBase: amtBase });
+        logAudit("Cambio/Devolución", folio + (authUser ? " (Aut: " + authUser + ")" : ""));
+        saveState(); renderReturns(); toast("Registro guardado y stock actualizado");
+      };
+      if (hasPerm("canReturn")) finishRet("");
+      else requireAdminAuth("Autoriza un cambio o devolución con clave de Administrador.", finishRet);
+      return;
+    }
+    if (kind === "cashclose-create") {
+      if (!hasPerm("canCashClose")) { toast("Sin permiso para Corte de Caja", "warn"); return; }
+      var pmTotals = computePaymentBreakdownBase();
+      var expCash = Math.max(0, roundBase(num(pmTotals["Efectivo"], 0) - state.expenses.reduce(function (a, e) { return a + num(e.amountBase, 0); }, 0)));
+      var countedBase = toBase(num(form.counted.value, 0, 0), form.currency ? form.currency.value : displayCur);
+      state.cashCloses.unshift({ id: uid("CC"), date: new Date().toISOString(), systemTotal: expCash, countedTotal: countedBase, diff: roundBase(countedBase - expCash), breakdown: pmTotals });
+      logAudit("Corte de caja", "Dif " + fmtBase(countedBase - expCash));
+      saveState(); renderCashClose(); toast("Corte guardado"); return;
+    }
+  }
 
-  function bindEvents() {
+  function wireEvents() {
+    document.addEventListener("mousedown", function (e) {
+      var bg = document.getElementById("modal-bg");
+      modalBgDownTarget = (bg && e.target === bg) ? bg : null;
+    });
     document.addEventListener("click", function (e) {
       lastActivity = Date.now();
-      var btn = e.target.closest("[data-action]"); if (!btn) return;
-      var act = btn.getAttribute("data-action");
-      if (act === "modal-bg" && e.target !== btn) return;
-      if (ACTIONS[act]) ACTIONS[act](btn);
+      var el = e.target.closest("[data-action]");
+      if (el) handleAction(el, e);
     });
     document.addEventListener("submit", function (e) {
-      var form = e.target.closest("[data-form]"); if (!form) return;
-      e.preventDefault(); var key = form.getAttribute("data-form"); if (FORMS[key]) FORMS[key](form);
+      lastActivity = Date.now();
+      if (e.target.matches("form[data-form]")) handleSubmit(e.target, e);
     });
     document.addEventListener("change", function (e) {
       var t = e.target;
-      if (t.id === "global-cur") { displayCur = t.value; posCur = t.value; state.settings.displayCurrency = t.value; saveState(); navigate(route); return; }
+      if (t.id === "global-cur") { displayCur = t.value; posCur = t.value; saveState(); navigate(route); return; }
       if (t.id === "pos-cat") { posCat = t.value; renderPOSGrid(); return; }
       if (t.id === "pos-cur") { posCur = t.value; posPaymentsInit = false; renderCart(); return; }
-      if (t.id === "pos-tax") { posTaxOn = t.checked; posPaymentsInit = false; renderCart(); return; }
       if (t.id === "pos-cli") { posClientId = t.value; renderClientDebtAlert(); return; }
-      if (t.id === "res-cli") {
-        resClientId = t.value;
-        var cli = findClientById(resClientId);
-        var nm = document.getElementById("res-cli-name");
-        if (cli && nm) nm.value = cli.name;
-        return;
-      }
+      if (t.id === "pos-tax") { posTaxOn = t.checked; renderCart(); return; }
+      if (t.id === "res-cli") { var cli = findClientById(t.value); var nmInp = document.getElementById("res-cli-name"); if (cli && nmInp) nmInp.value = cli.name; return; }
       if (t.id === "inv-cat") { invCat = t.value; invLimit = PAGE_STEP; renderInventoryRows(); return; }
       if (t.id === "credit-filter") { creditFilter = t.value; renderCredit(); return; }
       if (t.id === "payables-filter") { payablesFilter = t.value; renderPayables(); return; }
       if (t.id === "kardex-type") { kardexTypeFilter = t.value; renderKardex(); return; }
       if (t.id === "audit-user") { auditUserFilter = t.value; renderAudit(); return; }
-      if (t.id === "rep-from" || t.id === "rep-to") { reportFrom = document.getElementById("rep-from").value; reportTo = document.getElementById("rep-to").value; if (route === "reports") renderReports(); else renderDashboard(); return; }
+      if (t.id === "rep-from" || t.id === "rep-to") {
+        reportFrom = (document.getElementById("rep-from") || {}).value || "";
+        reportTo = (document.getElementById("rep-to") || {}).value || "";
+        if (route === "reports") renderReports(); else renderDashboard();
+        return;
+      }
       if (t.id === "prod-sale-type") { toggleProductTypeFields(); return; }
-      if (t.id === "super-new-role") { toggleSuperPermBox(); return; }
+      if (t.id === "super-new-role" || t.id === "create-user-role") {
+        var box = document.getElementById(t.id === "super-new-role" ? "super-new-perms" : "create-user-perms");
+        if (box) box.style.display = t.value === "cashier" ? "block" : "none";
+        return;
+      }
       if (t.id === "super-plan") {
         var expEl = document.getElementById("super-expires");
         if (expEl) {
           if (t.value === "lifetime") { expEl.value = ""; expEl.disabled = true; }
-          else { expEl.disabled = false; if (!expEl.value) expEl.value = toLocalDatetimeValue(computePlanExpiration(t.value)); }
+          else { expEl.disabled = false; expEl.value = toLocalDatetimeValue(computePlanExpiration(t.value)); }
         }
-        refreshSuperJsonPreview();
-        return;
+        refreshSuperJsonPreview(); return;
       }
-      if (t.closest && t.closest('form[data-form="super-license"]')) { refreshSuperJsonPreview(); return; }
+      if (t.closest('#modal form[data-form="super-license"]')) { refreshSuperJsonPreview(); return; }
       if (t.hasAttribute("data-split-idx")) {
-        var idx = Number(t.getAttribute("data-split-idx"));
-        var field = t.getAttribute("data-split-field");
-        if (posPayments[idx]) {
-          if (field === "method") posPayments[idx].method = t.value;
-          if (field === "amount") posPayments[idx].amount = num(t.value, 0, 0);
-          var tot = calcCart();
-          renderSplitStatus(fromBase(tot.total, posCur));
+        var idxS = Number(t.getAttribute("data-split-idx")), fld = t.getAttribute("data-split-field");
+        if (posPayments[idxS]) {
+          if (fld === "method") posPayments[idxS].method = t.value;
+          if (fld === "amount") posPayments[idxS].amount = num(t.value, 0, 0);
+          var tS = calcCart(), totalCurS = Number(fromBase(tS.total, posCur).toFixed(getCur(posCur).decimals));
+          renderSplitStatus(totalCurS);
         }
         return;
       }
-      if (t.id === "prod-cost" || t.id === "prod-cost-cur") {
-        updateMoneyPreview("prod-cost-fx", document.getElementById("prod-cost").value, document.getElementById("prod-cost-cur").value);
+      if (t.id === "prod-photo-file" && t.files && t.files[0]) {
+        captureProductFormDraft();
+        compressImageFile(t.files[0], 640, 0.72).then(function (dataUrl) {
+          if (!prodDraft) prodDraft = {};
+          prodDraft.photo = dataUrl; prodPhotoCleared = false;
+          openProductModal(prodDraft.id || "", true);
+          toast("Foto cargada");
+        }).catch(function () { toast("No se pudo procesar la foto", "error"); });
         return;
       }
-      if (t.id === "prod-price" || t.id === "prod-price-cur") {
-        updateMoneyPreview("prod-price-fx", document.getElementById("prod-price").value, document.getElementById("prod-price-cur").value);
+      if (t.id === "payable-photo-file" && t.files && t.files[0]) {
+        compressImageFile(t.files[0], 900, 0.72).then(function (dataUrl) {
+          payableDraftPhoto = dataUrl;
+          var prev = document.getElementById("payable-photo-preview");
+          if (prev) prev.innerHTML = photoHtml(payableDraftPhoto, "thumb") + '<span>Foto de factura lista</span><button type="button" class="btn btn-ds btn-sm" data-action="clear-payable-photo">Quitar</button>';
+          toast("Foto de factura adjuntada");
+        }).catch(function () { toast("No se pudo procesar la foto", "error"); });
         return;
       }
-      if (t.id === "pur-amt" || t.id === "pur-cur") { updateMoneyPreview("pur-fx", document.getElementById("pur-amt").value, document.getElementById("pur-cur").value); return; }
-      if (t.id === "ret-amt" || t.id === "ret-cur") { updateMoneyPreview("ret-fx", document.getElementById("ret-amt").value, document.getElementById("ret-cur").value); return; }
-      if (t.id === "exp-amt" || t.id === "exp-cur") { updateMoneyPreview("exp-fx", document.getElementById("exp-amt").value, document.getElementById("exp-cur").value); return; }
-      if (t.id === "pay-amt" || t.id === "pay-cur") { updateMoneyPreview("pay-fx", document.getElementById("pay-amt").value, document.getElementById("pay-cur").value); return; }
-      if (t.id === "pay-abono-amt" || t.id === "pay-abono-cur") { updateMoneyPreview("pay-abono-fx", document.getElementById("pay-abono-amt").value, document.getElementById("pay-abono-cur").value); return; }
-      if (t.id === "abono-amt" || t.id === "abono-cur") { updateMoneyPreview("abono-fx", document.getElementById("abono-amt").value, document.getElementById("abono-cur").value); return; }
-      if (t.id === "cc-amt" || t.id === "cc-cur") { updateMoneyPreview("cc-fx", document.getElementById("cc-amt").value, document.getElementById("cc-cur").value); return; }
-      if (t.id === "prod-photo-file" && t.files && t.files[0]) { compressImageFile(t.files[0], 640, 0.72).then(function (dataUrl) { if (!prodDraft) prodDraft = {}; prodDraft.photo = dataUrl; prodPhotoCleared = false; openProductModal(prodDraft.id || "", true); toast("Foto cargada"); }); }
-      if (t.id === "payable-photo-file" && t.files && t.files[0]) { compressImageFile(t.files[0], 960, 0.72).then(function (dataUrl) { payableDraftPhoto = dataUrl; renderPayables(); toast("Foto de factura adjuntada"); }); }
-      if (t.id === "logo-file" && t.files && t.files[0]) { compressImageFile(t.files[0], 240, 0.8).then(function (dataUrl) { state.settings.logo = dataUrl; saveState(); renderSettings(); toast("Logo actualizado"); }); }
+      if (t.id === "logo-file" && t.files && t.files[0]) {
+        compressImageFile(t.files[0], 256, 0.8).then(function (dataUrl) { state.settings.logo = dataUrl; saveState(); renderSettings(); toast("Logo actualizado"); });
+        return;
+      }
       if (t.id === "import-json-input" && t.files && t.files[0]) {
-        var file = t.files[0], reader = new FileReader();
+        var reader = new FileReader();
         reader.onload = function () {
           try {
-            var parsed = JSON.parse(reader.result);
+            var parsed = JSON.parse(String(reader.result || "{}"));
             var payload = parsed.data && typeof parsed.data === "object" ? parsed.data : parsed;
-            var checkFn = parsed.checksum ? sha256Hex(JSON.stringify(canonicalize(payload))).then(function (h) { return h === parsed.checksum; }) : Promise.resolve(true);
-            checkFn.then(function (valid) {
-              if (!valid) { toast("Checksum inválido o archivo alterado", "error"); return; }
-              askConfirm("Importar respaldo", "Reemplazar datos actuales por el respaldo .json?", function () {
-                createSnapshot("Antes de importar .json");
-                state = normalizeState(parsed);
-                activeUserId = state.primaryAdminId || (state.users[0] && state.users[0].id) || "";
-                sessionUnlocked = !hasUsersConfigured();
-                posCur = state.settings.displayCurrency || state.settings.baseCurrency;
-                displayCur = posCur;
-                logAudit("Importar JSON", file.name); saveState(); navigate("dashboard"); toast("Respaldo importado");
+            var verifyImport = function () {
+              createSnapshot("Antes de importar JSON");
+              state = normalizeState(payload);
+              activeUserId = state.primaryAdminId || (state.users[0] ? state.users[0].id : "");
+              sessionUnlocked = !hasUsersConfigured();
+              posCur = state.settings.displayCurrency || state.settings.baseCurrency;
+              displayCur = posCur;
+              cart = [];
+              logAudit("Importar JSON", t.files[0].name);
+              saveState(); navigate("dashboard"); toast("Respaldo importado");
+            };
+            if (parsed.checksumAlgo === "canonical-sha256" && parsed.checksum) {
+              sha256Hex(JSON.stringify(canonicalize(payload))).then(function (digest) {
+                if (digest !== parsed.checksum) { toast("Checksum de respaldo inválido", "error"); return; }
+                verifyImport();
               });
-            });
+            } else verifyImport();
           } catch (err) { toast("JSON inválido", "error"); }
         };
-        reader.readAsText(file); t.value = "";
+        reader.readAsText(t.files[0]);
       }
     });
+
+    var debouncedPosGrid = debounceKey("posGrid", renderPOSGrid, 110);
+    var debouncedParked = debounceKey("parked", renderParkedSalesBox, 110);
+    var debouncedInv = debounceKey("inv", renderInventoryRows, 110);
+    var debouncedSales = debounceKey("sales", renderSalesRows, 110);
+    var debouncedCredit = debounceKey("credit", renderCredit, 110);
+    var debouncedClients = debounceKey("clients", renderClients, 110);
+    var debouncedSuppliers = debounceKey("suppliers", renderSuppliers, 110);
+    var debouncedRet = debounceKey("ret", renderReturnsMatches, 110);
 
     document.addEventListener("input", function (e) {
       var t = e.target;
-      if (t.id === "pos-q") debounceKey("pos", function () { posSearch = t.value; renderPOSGrid(); }, 90)();
-      if (t.id === "parked-q") debounceKey("parked", function () { parkedSearch = t.value; renderParkedSalesBox(); }, 90)();
-      if (t.id === "inv-q") debounceKey("inv", function () { invSearch = t.value; invLimit = PAGE_STEP; renderInventoryRows(); }, 110)();
-      if (t.id === "sales-q") debounceKey("sales", function () { salesSearch = t.value; salesLimit = PAGE_STEP; renderSalesRows(); }, 110)();
-      if (t.id === "credit-q") debounceKey("credit", function () { creditSearch = t.value; renderCredit(); }, 110)();
-      if (t.id === "client-q") debounceKey("client", function () { clientSearch = t.value; renderClients(); }, 110)();
-      if (t.id === "supplier-q") debounceKey("supplier", function () { supplierSearch = t.value; renderSuppliers(); }, 110)();
-      if (t.id === "ret-sale-q") debounceKey("retsale", function () { returnsSaleSearch = t.value; renderReturns(); }, 120)();
-      if (t.id === "prod-cost") updateMoneyPreview("prod-cost-fx", t.value, document.getElementById("prod-cost-cur").value);
-      if (t.id === "prod-price") updateMoneyPreview("prod-price-fx", t.value, document.getElementById("prod-price-cur").value);
-      if (t.id === "pur-amt") updateMoneyPreview("pur-fx", t.value, document.getElementById("pur-cur").value);
-      if (t.id === "ret-amt") updateMoneyPreview("ret-fx", t.value, document.getElementById("ret-cur").value);
-      if (t.id === "exp-amt") updateMoneyPreview("exp-fx", t.value, document.getElementById("exp-cur").value);
-      if (t.id === "pay-amt") updateMoneyPreview("pay-fx", t.value, document.getElementById("pay-cur").value);
-      if (t.id === "pay-abono-amt") updateMoneyPreview("pay-abono-fx", t.value, document.getElementById("pay-abono-cur").value);
-      if (t.id === "abono-amt") updateMoneyPreview("abono-fx", t.value, document.getElementById("abono-cur").value);
-      if (t.id === "cc-amt") updateMoneyPreview("cc-fx", t.value, document.getElementById("cc-cur").value);
+      if (t.id === "pos-q") { posSearch = t.value; posTab = "search"; debouncedPosGrid(); return; }
+      if (t.id === "parked-q") { parkedSearch = t.value; debouncedParked(); return; }
+      if (t.id === "inv-q") { invSearch = t.value; invLimit = PAGE_STEP; debouncedInv(); return; }
+      if (t.id === "sales-q") { salesSearch = t.value; salesLimit = PAGE_STEP; debouncedSales(); return; }
+      if (t.id === "credit-q") { creditSearch = t.value; debouncedCredit(); return; }
+      if (t.id === "client-q") { clientSearch = t.value; debouncedClients(); return; }
+      if (t.id === "supplier-q") { supplierSearch = t.value; debouncedSuppliers(); return; }
+      if (t.id === "ret-sale-q") { returnsSaleSearch = t.value; debouncedRet(); return; }
+      if (t.closest('#modal form[data-form="super-license"]')) { refreshSuperJsonPreview(); return; }
+      if (t.id === "prod-cost" || t.id === "prod-cost-cur") { var cAmt = document.getElementById("prod-cost"), cCur = document.getElementById("prod-cost-cur"); if (cAmt && cCur) updateMoneyPreview("prod-cost-fx", cAmt.value, cCur.value); return; }
+      if (t.id === "prod-price" || t.id === "prod-price-cur") { var pAmt = document.getElementById("prod-price"), pCur = document.getElementById("prod-price-cur"); if (pAmt && pCur) updateMoneyPreview("prod-price-fx", pAmt.value, pCur.value); return; }
+      if (t.id === "pur-amt" || t.id === "pur-cur") { var a = document.getElementById("pur-amt"), c = document.getElementById("pur-cur"); if (a && c) updateMoneyPreview("pur-fx", a.value, c.value); return; }
+      if (t.id === "exp-amt" || t.id === "exp-cur") { var a2 = document.getElementById("exp-amt"), c2 = document.getElementById("exp-cur"); if (a2 && c2) updateMoneyPreview("exp-fx", a2.value, c2.value); return; }
+      if (t.id === "pay-amt" || t.id === "pay-cur") { var a3 = document.getElementById("pay-amt"), c3 = document.getElementById("pay-cur"); if (a3 && c3) updateMoneyPreview("pay-fx", a3.value, c3.value); return; }
+      if (t.id === "pay-abono-amt" || t.id === "pay-abono-cur") { var a3b = document.getElementById("pay-abono-amt"), c3b = document.getElementById("pay-abono-cur"); if (a3b && c3b) updateMoneyPreview("pay-abono-fx", a3b.value, c3b.value); return; }
+      if (t.id === "abono-amt" || t.id === "abono-cur") { var a3c = document.getElementById("abono-amt"), c3c = document.getElementById("abono-cur"); if (a3c && c3c) updateMoneyPreview("abono-fx", a3c.value, c3c.value); return; }
+      if (t.id === "ret-amt" || t.id === "ret-cur") { var a4 = document.getElementById("ret-amt"), c4 = document.getElementById("ret-cur"); if (a4 && c4) updateMoneyPreview("ret-fx", a4.value, c4.value); return; }
+      if (t.id === "cc-amt" || t.id === "cc-cur") { var a5 = document.getElementById("cc-amt"), c5 = document.getElementById("cc-cur"); if (a5 && c5) updateMoneyPreview("cc-fx", a5.value, c5.value); return; }
       if (t.hasAttribute("data-split-idx") && t.getAttribute("data-split-field") === "amount") {
-        var idx = Number(t.getAttribute("data-split-idx"));
-        if (posPayments[idx]) {
-          posPayments[idx].amount = num(t.value, 0, 0);
-          var tot = calcCart();
-          renderSplitStatus(fromBase(tot.total, posCur));
+        var idxS = Number(t.getAttribute("data-split-idx"));
+        if (posPayments[idxS]) {
+          posPayments[idxS].amount = num(t.value, 0, 0);
+          var tS = calcCart(), totalCurS = Number(fromBase(tS.total, posCur).toFixed(getCur(posCur).decimals));
+          renderSplitStatus(totalCurS);
         }
       }
-      if (t.closest && t.closest('form[data-form="super-license"]')) refreshSuperJsonPreview();
     });
 
     document.addEventListener("mousemove", function (e) {
-      var c = e.target.closest("#sales-chart"), tip = document.getElementById("chart-tip");
-      if (!c || !tip) { if (tip) tip.style.display = "none"; return; }
-      var rect = c.getBoundingClientRect(), mx = (e.clientX - rect.left) * (c.width / rect.width), my = (e.clientY - rect.top) * (c.height / rect.height);
-      var hit = chartBars.find(function (b) { return mx >= b.x && mx <= b.x + b.w && my >= b.y - 16 && my <= b.y + b.h + 18; });
-      if (hit) { tip.textContent = hit.label + ": " + hit.value; tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY - 28) + "px"; tip.style.display = "block"; }
-      else tip.style.display = "none";
+      var c = document.getElementById("chart-tip"); if (!c) return;
+      var canvas = document.getElementById("sales-chart"); if (!canvas) { c.style.display = "none"; return; }
+      var rect = canvas.getBoundingClientRect();
+      var x = (e.clientX - rect.left) * (canvas.width / Math.max(1, rect.width));
+      var y = (e.clientY - rect.top) * (canvas.height / Math.max(1, rect.height));
+      var hit = chartBars.find(function (b) { return x >= b.x && x <= b.x + b.w && y >= b.y - 16 && y <= b.y + b.h + 8; });
+      if (hit) { c.style.display = "block"; c.style.left = (e.clientX + 12) + "px"; c.style.top = (e.clientY - 28) + "px"; c.textContent = hit.label + ": " + hit.value; }
+      else c.style.display = "none";
     });
 
     document.addEventListener("keydown", function (e) {
-      lastActivity = Date.now();
+      var tag = (e.target && e.target.tagName) || "";
+      var isInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); var gq = document.getElementById("global-q"); if (gq) gq.focus(); return; }
       if (e.key === "Escape") { closeModal(); setSidebar(false); return; }
-      var activeTag = document.activeElement && document.activeElement.tagName;
-      if (e.target.id === "global-q" && e.key === "Enter") { posSearch = e.target.value; posTab = "search"; navigate("pos"); return; }
-      if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") return;
-      var now = Date.now();
-      if (now - scanLastTs > 120) scanBuffer = "";
-      scanLastTs = now;
-      if (e.key === "Enter") { if (scanBuffer.length >= 4) { handleBarcodeValue(scanBuffer); e.preventDefault(); } scanBuffer = ""; }
-      else if (e.key.length === 1) scanBuffer += e.key;
+      if (e.key === "Enter" && e.target && e.target.id === "global-q") {
+        var q = e.target.value.trim(); if (!q) return;
+        posSearch = q; posTab = "search"; navigate("pos"); return;
+      }
+      if (!isInput && e.key && e.key.length === 1) {
+        var now = Date.now(); scanBuffer = (now - scanLastTs < 120) ? (scanBuffer + e.key) : e.key; scanLastTs = now;
+      } else if (!isInput && e.key === "Enter" && scanBuffer.length >= 4) {
+        var code = scanBuffer.trim(); scanBuffer = ""; handleBarcodeValue(code);
+      }
     });
 
-    setInterval(function () {
-      var mins = num(state.autoLockMin, 0, 0);
-      if (mins > 0 && hasUsersConfigured() && sessionUnlocked && (Date.now() - lastActivity) > mins * 60000) {
-        sessionUnlocked = false; logAudit("Auto-bloqueo", "Inactividad"); saveState(); syncLockScreen();
-      }
-    }, 15000);
+    window.addEventListener("beforeunload", function () { stopCameraScanner(); license.lastSeenTs = Date.now(); saveLicense(); });
   }
 
-  bindEvents();
-  if (state.users.length && !activeUserId) activeUserId = state.primaryAdminId || state.users[0].id;
+  activeUserId = state.primaryAdminId || (state.users[0] ? state.users[0].id : "");
+  sessionUnlocked = !hasUsersConfigured();
+  wireEvents();
   syncChrome();
   navigate("dashboard");
-  syncRemoteLicense(false);
+  setTimeout(function () { syncRemoteLicense(false); }, 1200);
+  setInterval(function () { syncRemoteLicense(false); }, LICENSE_POLL_MS);
+  setInterval(function () {
+    var mins = num(state.autoLockMin, 0, 0);
+    if (mins > 0 && hasUsersConfigured() && sessionUnlocked && (Date.now() - lastActivity) > mins * 60000) {
+      sessionUnlocked = false; logAudit("Auto-bloqueo", "Inactividad"); saveState();
+    }
+  }, 15000);
 })();
 </script>
 </body>
