@@ -414,7 +414,7 @@ tr:last-child td { border-bottom: 0; }
   var SUPER_KEY = "gestorpro_v9_super_lic";
   var DEFAULT_REMOTE_BASE = "https://raw.githubusercontent.com/streamingideal/licencias-clientes/refs/heads/main";
   var SUPER_RECOVERY_FILE = "super-recovery.json";
-  var LICENSE_POLL_MS = 5 * 60 * 1000;
+  var LICENSE_POLL_MS = 30000 * 1000;
   var PAGE_STEP = 50;
   var memFallback = null;
   var lastLicenseFetchUrl = "";
@@ -1525,7 +1525,7 @@ tr:last-child td { border-bottom: 0; }
     openModal(
       '<div class="modal-h"><h3 class="card-t">🛡️ Control de Licencia y Usuarios · ' + esc(status.reason) + '</h3><button type="button" class="btn btn-g btn-sm" data-action="close-modal">✕</button></div>' +
       '<form data-form="super-license"><div class="modal-b">' +
-        '<div style="font-size:11.5px;color:var(--muted)">Auto-verificación: <strong>cada 5 minutos</strong> · Última sync GitHub: <strong>' + esc(lastSyncTxt) + '</strong>' + (lastLicenseFetchUrl ? '<div style="margin-top:2px;word-break:break-all">Última URL: <code>' + esc(lastLicenseFetchUrl) + '</code></div>' : '') + '</div>' +
+        '<div style="font-size:11.5px;color:var(--muted)">Auto-verificación: <strong>cada 30 segundos</strong> · Última sync GitHub: <strong>' + esc(lastSyncTxt) + '</strong>' + (lastLicenseFetchUrl ? '<div style="margin-top:2px;word-break:break-all">Última URL: <code>' + esc(lastLicenseFetchUrl) + '</code></div>' : '') + '</div>' +
         '<div class="grid-2">' +
           '<div><label class="label">ID del cliente</label><div class="field-row"><input id="super-client-code" name="clientCode" class="input" value="' + esc(initialId) + '"><button type="button" class="btn btn-g btn-sm" data-action="gen-client-id">🎲</button><button type="button" class="btn btn-g btn-sm" data-action="copy-field" data-target="super-client-code" data-label="ID">📋</button></div></div>' +
           '<div><label class="label">Token</label><div class="field-row"><input id="super-client-token" name="clientToken" class="input" value="' + esc(initialTok) + '"><button type="button" class="btn btn-g btn-sm" data-action="gen-client-token">🎲</button><button type="button" class="btn btn-g btn-sm" data-action="copy-field" data-target="super-client-token" data-label="Token">📋</button></div></div>' +
